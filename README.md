@@ -48,6 +48,9 @@ For the fastest setup on a new Windows PC, use the included interactive batch sc
 2. Double-click **`setup.bat`** to automatically check Python 3.12+, optionally install Ollama + `llama3.2`, create `venv`, install dependencies, generate `.env`, create a Desktop shortcut, and open Edge for first-time sign-in.
 3. Run **`run_rewards.bat`** (or `Run_Rewards_Bot.bat` on your Desktop) each day to complete both Desktop and Mobile Rewards on an isolated Virtual Desktop.
 
+> [!TIP]
+> **Ollama on Windows:** Disable Ollama auto-startup (**Task Manager → Startup apps → Ollama → Disable**) so the bot can start and call Ollama cleanly without tray-app conflicts.
+
 For **Windows Task Scheduler** (exit without waiting for a keypress):
 ```sh
 run_rewards.bat --no-pause
