@@ -290,6 +290,15 @@ class RunReadToEarnTests(unittest.TestCase):
 		self.assertEqual(session.post_calls[0]["json"]["type"], 101)
 		self.assertEqual(session.post_calls[0]["json"]["country"], "vn")
 		self.assertEqual(session.post_calls[0]["json"]["attributes"]["offerid"], "ENUS_readarticle3_30points")
+		get_headers = session.get_calls[0]["headers"]
+		post_headers = session.post_calls[0]["headers"]
+		for hdrs in (get_headers, post_headers):
+			self.assertEqual(hdrs["X-Rewards-AppId"], "SAAndroid/34.5.441119006")
+			self.assertEqual(hdrs["X-Rewards-Country"], "vn")
+			self.assertEqual(hdrs["X-Rewards-Language"], "en-US")
+			self.assertEqual(hdrs["X-Rewards-IsMobile"], "true")
+			self.assertIn("BingSapphire/34.5.441119006", hdrs["User-Agent"])
+		self.assertEqual(read_to_earn.extract_activity_points({"response": {"activity": {"p": 0, "a": {"give_points": 5}}}}), 5)
 		self.assertEqual(result.points_before, 171)
 		self.assertEqual(result.points_after, 180)
 		self.assertEqual(result.progress_before, (21, 30))

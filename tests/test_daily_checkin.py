@@ -105,6 +105,35 @@ def make_checkin_me_payload(
 	return {"response": {"balance": balance, "promotions": promotions}}
 
 
+def make_bingflyout_promo(
+	*,
+	completed=False,
+	current_step=0,
+	total_steps=7,
+	streak_enabled=True,
+):
+	return {
+		"name": "BingFlyout_Layout_DailyCheckIn",
+		"priority": 1,
+		"attributes": {
+			"offerid": "DailyCheckIn_Parent_PuzzleOffer",
+			"type": "daily_checkin",
+			"progress": "0",
+			"max": "1000",
+			"point_max": "1000",
+			"activityProgress": "1",
+			"activity_max": "12",
+			"isNewDashFlight": "True",
+			"partner_sapphire_streakEnabled": "True" if streak_enabled else "False",
+			"partner_sapphire_completed": "True" if completed else "False",
+			"partner_sapphire_currentStep": str(current_step),
+			"partner_sapphire_totalSteps": str(total_steps),
+			"partner_sapphire_points": "[5,5,10,10,15,15,50]",
+			"partner_sapphire_title": "DailyCheckIn_Sapphire_Title",
+		},
+	}
+
+
 class DailyCheckInFlagTests(unittest.TestCase):
 	def test_default_disabled_when_unset(self):
 		with mock.patch.dict(os.environ, {}, clear=True):
@@ -226,8 +255,19 @@ class RunDailyCheckInTests(unittest.TestCase):
 				"timezoneOffset": "+07:00:00",
 			},
 		)
-		self.assertEqual(call["headers"]["x-rewards-appid"], daily_checkin.DEFAULT_APP_ID)
-		self.assertEqual(call["headers"]["x-rewards-country"], "vn")
+		self.assertEqual(call["headers"]["X-Rewards-AppId"], daily_checkin.DEFAULT_APP_ID)
+		self.assertEqual(call["headers"]["X-Rewards-Country"], "vn")
+		self.assertEqual(call["headers"]["X-Rewards-Language"], "en-US")
+		self.assertEqual(call["headers"]["X-Rewards-IsMobile"], "true")
+		self.assertEqual(call["headers"]["X-Rewards-PartnerId"], "startapp")
+		self.assertEqual(call["headers"]["X-Rewards-Flights"], "rwgobig")
+		get_headers = session.get_calls[0]["headers"]
+		self.assertEqual(get_headers["X-Rewards-AppId"], daily_checkin.DEFAULT_APP_ID)
+		self.assertEqual(get_headers["X-Rewards-Country"], "vn")
+		self.assertEqual(get_headers["X-Rewards-Language"], "en-US")
+		self.assertEqual(get_headers["X-Rewards-IsMobile"], "true")
+		self.assertEqual(get_headers["X-Rewards-PartnerId"], "startapp")
+		self.assertEqual(get_headers["X-Rewards-Flights"], "rwgobig")
 
 		self.assertTrue(res.checked_in)
 		self.assertTrue(res.completed)
@@ -358,6 +398,82 @@ class RunDailyCheckInTests(unittest.TestCase):
 			unexpected = daily_checkin.run_daily_checkin(None, self.account)
 		self.assertEqual(unexpected.reason, "unexpected_error")
 		self.assertTrue(any("kaboom" in err for err in unexpected.errors))
+
+	def test_bingflyout_does_not_hijack_offerid_and_uses_sapphire_step_progress(self):
+		payload = make_checkin_me_payload(balance=185, progress=1, last_updated="0001-01-01T00:00:00.0000000+00:00")
+		# Put BingFlyout BEFORE Gamification_Sapphire_DailyCheckIn_Promotion.
+		payload["response"]["promotions"].insert(0, make_bingflyout_promo(completed=True, current_step=1, total_steps=7))
+
+		sapphire = daily_checkin.find_daily_checkin_promotion(payload)
+		self.assertIsNotNone(sapphire)
+		self.assertEqual(sapphire["attributes"]["offerid"], "Gamification_Sapphire_DailyCheckIn")
+		self.assertEqual(daily_checkin.parse_checkin_progress_from_promotions(payload), (1, 7))
+
+		session = FakeSession(get_handler=lambda url, **kw: FakeResponse(200, payload))
+		res = daily_checkin.run_daily_checkin(session, self.account, access_token="tok-123", now=self.local_now)
+		self.assertEqual(len(session.post_calls), 0)
+		self.assertTrue(res.completed)
+		self.assertTrue(res.skipped)
+		self.assertEqual(res.reason, "already_completed")
+		self.assertEqual(res.progress_before, (1, 7))
+		self.assertEqual(res.progress_after, (1, 7))
+
+	def test_primary_zero_points_falls_back_to_v2_type_103_and_parses_give_points(self):
+		state = {
+			"balance": 185,
+			"step": 1,
+			"completed": False,
+			"last_updated": "2026-12-09T05:00:00.0000000+00:00",
+		}
+
+		def handle_get(url, **kw):
+			payload = make_checkin_me_payload(
+				balance=state["balance"],
+				progress=state["step"],
+				last_updated=state["last_updated"],
+			)
+			payload["response"]["promotions"].insert(
+				0,
+				make_bingflyout_promo(completed=state["completed"], current_step=state["step"], total_steps=7),
+			)
+			return FakeResponse(200, payload)
+
+		def handle_post(url, json=None, headers=None, **kw):
+			if json["type"] == 101:
+				return FakeResponse(200, {"response": {"balance": state["balance"], "activity": {"p": 0}}})
+			self.assertEqual(json["type"], 103)
+			self.assertEqual(json["amount"], 1)
+			self.assertEqual(json["attributes"], {})
+			self.assertEqual(json["channel"], "SAAndroid")
+			self.assertEqual(json["risk_context"], {})
+			self.assertEqual(headers["X-Rewards-PartnerId"], "startapp")
+			self.assertEqual(headers["X-Rewards-Flights"], "rwgobig")
+			state["balance"] += 5
+			state["step"] = 2
+			state["completed"] = True
+			state["last_updated"] = "2026-12-10T05:15:00.0000000+00:00"
+			return FakeResponse(
+				200,
+				{
+					"response": {
+						"balance": state["balance"],
+						"activity": {"p": 0, "a": {"give_points": "5"}},
+					}
+				},
+			)
+
+		session = FakeSession(get_handler=handle_get, post_handler=handle_post)
+		res = daily_checkin.run_daily_checkin(session, self.account, access_token="tok-123", now=self.local_now)
+
+		self.assertEqual([c["json"]["type"] for c in session.post_calls], [101, 103])
+		self.assertTrue(res.checked_in)
+		self.assertTrue(res.completed)
+		self.assertEqual(res.points_before, 185)
+		self.assertEqual(res.points_after, 190)
+		self.assertEqual(res.points_earned, 5)
+		self.assertEqual(res.progress_before, (1, 7))
+		self.assertEqual(res.progress_after, (2, 7))
+		self.assertEqual(res.errors, ())
 
 
 if __name__ == "__main__":

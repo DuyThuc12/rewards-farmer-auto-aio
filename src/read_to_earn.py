@@ -38,8 +38,12 @@ DAPI_ME_PARAMS = {"channel": "SAAndroid", "options": "613"}
 MOBILE_USER_AGENT = (
 	"Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 "
 	"(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 "
-	"BingSapphire/29.2.421007305"
+	"BingSapphire/34.5.441119006"
 )
+
+DEFAULT_APP_VERSION = "34.5.441119006"
+DEFAULT_APP_ID = f"SAAndroid/{DEFAULT_APP_VERSION}"
+DEFAULT_LANGUAGE = "en-US"
 
 TOKEN_CACHE_FILENAME = ".r2e_oauth_token.json"
 DEFAULT_COUNTRY = "vn"
@@ -211,13 +215,28 @@ def api_headers(
 	access_token: str,
 	*,
 	include_content_type: bool = False,
+	country: str | None = None,
+	language: str = DEFAULT_LANGUAGE,
+	app_id: str = DEFAULT_APP_ID,
+	is_mobile: bool = True,
+	partner_id: str | None = None,
+	flights: str | None = None,
 	extra_headers: dict[str, str] | None = None,
 ) -> dict[str, str]:
+	resolved_country = (country or _default_country()).strip().lower() or DEFAULT_COUNTRY
 	headers = {
 		"Authorization": f"Bearer {access_token}",
 		"Accept": "application/json",
 		"User-Agent": MOBILE_USER_AGENT,
+		"X-Rewards-AppId": app_id,
+		"X-Rewards-Country": resolved_country,
+		"X-Rewards-Language": language,
+		"X-Rewards-IsMobile": "true" if is_mobile else "false",
 	}
+	if partner_id:
+		headers["X-Rewards-PartnerId"] = partner_id
+	if flights:
+		headers["X-Rewards-Flights"] = flights
 	if include_content_type:
 		headers["Content-Type"] = "application/json"
 	if extra_headers:
@@ -228,7 +247,13 @@ def api_headers(
 _api_headers = api_headers
 
 
-def read_progress(source: Any, *, access_token: str | None = None) -> tuple[int, int] | None:
+def read_progress(
+	source: Any,
+	*,
+	access_token: str | None = None,
+	country: str | None = None,
+	language: str = DEFAULT_LANGUAGE,
+) -> tuple[int, int] | None:
 	"""Read current Read-to-Earn progress `(earned, max_pts)` from text, JSON, session, or driver."""
 	if source is None:
 		return None
@@ -262,7 +287,7 @@ def read_progress(source: Any, *, access_token: str | None = None) -> tuple[int,
 			resp = source.get(
 				DAPI_ME_URL,
 				params=DAPI_ME_PARAMS,
-				headers=_api_headers(token),
+				headers=api_headers(token, country=country, language=language),
 				timeout=REQUEST_TIMEOUT_SECONDS,
 			)
 			if resp.status_code == 200:
@@ -620,13 +645,26 @@ def fetch_me(
 	*,
 	max_retries: int,
 	sleep_fn: Callable[[float], None],
+	country: str | None = None,
+	language: str = DEFAULT_LANGUAGE,
+	partner_id: str | None = None,
+	flights: str | None = None,
+	extra_headers: dict[str, str] | None = None,
+	params: dict[str, str] | None = None,
 ) -> tuple[int | None, dict[str, Any] | None, str | None]:
-	resp, err = _request_with_retries(
+	resp, err = request_with_retries(
 		"GET",
 		DAPI_ME_URL,
 		session=session,
-		headers=_api_headers(access_token),
-		params=DAPI_ME_PARAMS,
+		headers=api_headers(
+			access_token,
+			country=country,
+			language=language,
+			partner_id=partner_id,
+			flights=flights,
+			extra_headers=extra_headers,
+		),
+		params=params if params is not None else DAPI_ME_PARAMS,
 		max_retries=max_retries,
 		sleep_fn=sleep_fn,
 	)
@@ -658,6 +696,14 @@ def extract_activity_points(post_body: Any) -> int | None:
 	elif isinstance(post_body.get("activity"), dict):
 		activity = post_body["activity"]
 	if isinstance(activity, dict):
+		attrs = activity.get("a")
+		if isinstance(attrs, dict):
+			give_points = parse_int(attrs.get("give_points"))
+			if give_points is not None:
+				if give_points > 0:
+					return give_points
+				p_val = parse_int(activity.get("p"))
+				return p_val if p_val is not None and p_val > 0 else give_points
 		return parse_int(activity.get("p"))
 	return None
 
@@ -707,14 +753,15 @@ def _run_read_to_earn_impl(
 
 	current_token = str(token_data["access_token"])
 
-	status_code, me_body, me_err = _fetch_me(
+	status_code, me_body, me_err = fetch_me(
 		http_session,
 		current_token,
 		max_retries=max_retries,
 		sleep_fn=sleep_fn,
+		country=target_country,
 	)
 	if status_code == 401:
-		refreshed, reauth_err = _reauthorize_token(
+		refreshed, reauth_err = reauthorize_token(
 			session=http_session,
 			driver=driver,
 			account=account,
@@ -724,11 +771,12 @@ def _run_read_to_earn_impl(
 		if refreshed and refreshed.get("access_token"):
 			token_data = refreshed
 			current_token = str(refreshed["access_token"])
-			status_code, me_body, me_err = _fetch_me(
+			status_code, me_body, me_err = fetch_me(
 				http_session,
 				current_token,
 				max_retries=max_retries,
 				sleep_fn=sleep_fn,
+				country=target_country,
 			)
 		elif reauth_err:
 			me_err = reauth_err
@@ -813,18 +861,18 @@ def _run_read_to_earn_impl(
 			"attributes": {"offerid": offer_id},
 		}
 
-		resp, post_err = _request_with_retries(
+		resp, post_err = request_with_retries(
 			"POST",
 			DAPI_ACTIVITIES_URL,
 			session=http_session,
-			headers=_api_headers(current_token, include_content_type=True),
+			headers=api_headers(current_token, include_content_type=True, country=target_country),
 			json_body=payload,
 			max_retries=max_retries,
 			sleep_fn=sleep_fn,
 		)
 
 		if resp is not None and resp.status_code == 401:
-			refreshed, reauth_err = _reauthorize_token(
+			refreshed, reauth_err = reauthorize_token(
 				session=http_session,
 				driver=driver,
 				account=account,
@@ -834,11 +882,11 @@ def _run_read_to_earn_impl(
 			if refreshed and refreshed.get("access_token"):
 				token_data = refreshed
 				current_token = str(refreshed["access_token"])
-				resp, post_err = _request_with_retries(
+				resp, post_err = request_with_retries(
 					"POST",
 					DAPI_ACTIVITIES_URL,
 					session=http_session,
-					headers=_api_headers(current_token, include_content_type=True),
+					headers=api_headers(current_token, include_content_type=True, country=target_country),
 					json_body=payload,
 					max_retries=max_retries,
 					sleep_fn=sleep_fn,
@@ -893,11 +941,12 @@ def _run_read_to_earn_impl(
 
 	progress_after = progress_before
 	final_complete = False
-	final_status, final_me, final_err = _fetch_me(
+	final_status, final_me, final_err = fetch_me(
 		http_session,
 		current_token,
 		max_retries=0,
 		sleep_fn=sleep_fn,
+		country=target_country,
 	)
 	if final_status == 200 and final_me is not None:
 		final_bal = _extract_balance(final_me)

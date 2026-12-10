@@ -20,8 +20,11 @@ logger = logging.getLogger(__name__)
 
 ENV_VAR = "DAILY_CHECKIN"
 DEFAULT_OFFER_ID = "Gamification_Sapphire_DailyCheckIn"
-DEFAULT_APP_ID = "SAAndroid/29.2.421007305"
+DEFAULT_APP_ID = read_to_earn.DEFAULT_APP_ID
+DEFAULT_PARTNER_ID = "startapp"
+DEFAULT_FLIGHTS = "rwgobig"
 DEFAULT_ACTIVITY_TYPE = 101
+DEFAULT_V2_ACTIVITY_TYPE = 103
 
 CHECKIN_LABELS = (
 	"daily check-in",
@@ -75,13 +78,67 @@ def parse_checkin_progress_from_text(text: str) -> tuple[int, int] | None:
 	return None
 
 
-def find_daily_checkin_promotion(payload: dict[str, Any] | list[dict[str, Any]]) -> dict[str, Any] | None:
-	"""Locate the mobile Daily Check-In promotion from a `/dapi/me` payload or list."""
+def _is_bingflyout_promotion(promo: dict[str, Any]) -> bool:
+	name = str(promo.get("name") or "").lower()
+	attrs = promo.get("attributes") if isinstance(promo.get("attributes"), dict) else {}
+	offerid = str(attrs.get("offerid") or "").lower()
+	promo_type = str(attrs.get("type") or "").lower()
+	return (
+		name == "bingflyout_layout_dailycheckin"
+		or promo_type == "daily_checkin"
+		or offerid == "dailycheckin_parent_puzzleoffer"
+		or "partner_sapphire_completed" in attrs
+		or "partner_sapphire_currentStep" in attrs
+	)
+
+
+def find_bingflyout_checkin_promotion(payload: dict[str, Any] | list[dict[str, Any]]) -> dict[str, Any] | None:
+	"""Locate the `BingFlyout_Layout_DailyCheckIn` promotion returned under startapp+rwgobig."""
 	promotions = read_to_earn.extract_promotions_list(payload)
 	if not promotions:
 		return None
 
 	for promo in promotions:
+		if _is_bingflyout_promotion(promo):
+			return promo
+
+	return None
+
+
+def parse_bingflyout_sapphire_state(promo: dict[str, Any] | None) -> dict[str, Any] | None:
+	"""Extract Sapphire streak fields from `BingFlyout_Layout_DailyCheckIn` attributes."""
+	if not isinstance(promo, dict):
+		return None
+	attrs = promo.get("attributes") if isinstance(promo.get("attributes"), dict) else {}
+	if not attrs:
+		return None
+
+	raw_enabled = attrs.get("partner_sapphire_streakEnabled")
+	streak_enabled = (
+		str(raw_enabled).strip().lower() == "true"
+		if raw_enabled is not None
+		else None
+	)
+	completed = str(attrs.get("partner_sapphire_completed") or "").strip().lower() == "true"
+	current_step = read_to_earn.parse_int(attrs.get("partner_sapphire_currentStep"))
+	total_steps = read_to_earn.parse_int(attrs.get("partner_sapphire_totalSteps"))
+	progress = (current_step, total_steps) if current_step is not None and total_steps is not None else None
+	return {
+		"streak_enabled": streak_enabled,
+		"completed": completed,
+		"progress": progress,
+	}
+
+
+def find_daily_checkin_promotion(payload: dict[str, Any] | list[dict[str, Any]]) -> dict[str, Any] | None:
+	"""Locate `Gamification_Sapphire_DailyCheckIn_Promotion`, never `BingFlyout_Layout_DailyCheckIn`."""
+	promotions = read_to_earn.extract_promotions_list(payload)
+	if not promotions:
+		return None
+
+	for promo in promotions:
+		if _is_bingflyout_promotion(promo):
+			continue
 		name = str(promo.get("name") or "").lower()
 		attrs = promo.get("attributes") if isinstance(promo.get("attributes"), dict) else {}
 		offerid = str(attrs.get("offerid") or "").lower()
@@ -97,7 +154,12 @@ def find_daily_checkin_promotion(payload: dict[str, Any] | list[dict[str, Any]])
 
 
 def parse_checkin_progress_from_promotions(payload: dict[str, Any] | list[dict[str, Any]]) -> tuple[int, int] | None:
-	"""Parse `(progress, max)` from the Daily Check-In promotion in `/dapi/me`."""
+	"""Parse Sapphire `(step, total)` from `BingFlyout`, or `(progress, max)` from Sapphire promo."""
+	flyout_promo = find_bingflyout_checkin_promotion(payload)
+	flyout_state = parse_bingflyout_sapphire_state(flyout_promo)
+	if flyout_state and flyout_state["progress"] is not None:
+		return flyout_state["progress"]
+
 	promo = find_daily_checkin_promotion(payload)
 	if not promo:
 		return None
@@ -149,13 +211,28 @@ def _format_timezone_offset(dt: datetime) -> str:
 	return f"{sign}{hours:02d}:{minutes:02d}:{seconds:02d}"
 
 
-def is_checked_in_today(promo: dict[str, Any], *, now: datetime | None = None) -> bool:
-	"""Return True if the promotion shows check-in already completed for local today.
+def is_checked_in_today(
+	promo: dict[str, Any] | None,
+	*,
+	now: datetime | None = None,
+	flyout_promo: dict[str, Any] | None = None,
+) -> bool:
+	"""Return True if today's Sapphire Daily Check-In is already complete.
 
-	`attributes.complete` remains "False" even after a successful daily check-in,
-	so `attributes.last_updated` converted to local timezone is authoritative.
+	Checks `BingFlyout_Layout_DailyCheckIn.partner_sapphire_completed` when
+	present, and falls back to `Gamification_Sapphire_DailyCheckIn.last_updated`
+	converted to the local timezone (`complete` on the legacy promo stays "False").
 	"""
+	flyout_state = parse_bingflyout_sapphire_state(flyout_promo)
+	if flyout_state and flyout_state["completed"]:
+		return True
+
+	if not isinstance(promo, dict):
+		return False
+
 	attrs = promo.get("attributes") if isinstance(promo.get("attributes"), dict) else {}
+	if str(attrs.get("partner_sapphire_completed") or "").strip().lower() == "true":
+		return True
 	if str(attrs.get("complete") or "").strip().lower() == "true":
 		return True
 
@@ -175,7 +252,12 @@ def is_checked_in_today(promo: dict[str, Any], *, now: datetime | None = None) -
 	return parsed_local.date() >= local_today.date()
 
 
-def read_checkin_progress(source: Any, *, access_token: str | None = None) -> tuple[int, int] | None:
+def read_checkin_progress(
+	source: Any,
+	*,
+	access_token: str | None = None,
+	country: str | None = None,
+) -> tuple[int, int] | None:
 	"""Read Daily Check-In `(progress, max)` from text, JSON, session, or driver."""
 	if source is None:
 		return None
@@ -209,7 +291,12 @@ def read_checkin_progress(source: Any, *, access_token: str | None = None) -> tu
 			resp = source.get(
 				read_to_earn.DAPI_ME_URL,
 				params=read_to_earn.DAPI_ME_PARAMS,
-				headers=read_to_earn.api_headers(token),
+				headers=read_to_earn.api_headers(
+					token,
+					country=country,
+					partner_id=DEFAULT_PARTNER_ID,
+					flights=DEFAULT_FLIGHTS,
+				),
 				timeout=read_to_earn.REQUEST_TIMEOUT_SECONDS,
 			)
 			if resp.status_code == 200:
@@ -218,6 +305,100 @@ def read_checkin_progress(source: Any, *, access_token: str | None = None) -> tu
 			logger.debug("Failed reading Daily Check-In progress from API session: %s", log_utils.exception_summary(exc))
 
 	return None
+
+
+def _post_activity_with_reauth(
+	*,
+	http_session: Any,
+	driver: Any,
+	account: accounts.Account | None,
+	token_data: dict[str, Any],
+	payload: dict[str, Any],
+	target_country: str,
+	max_retries: int,
+	sleep_fn: Callable[[float], None],
+) -> tuple[Any | None, dict[str, Any], str | None]:
+	current_token = str(token_data["access_token"])
+	headers = read_to_earn.api_headers(
+		current_token,
+		include_content_type=True,
+		country=target_country,
+		partner_id=DEFAULT_PARTNER_ID,
+		flights=DEFAULT_FLIGHTS,
+	)
+	resp, post_err = read_to_earn.request_with_retries(
+		"POST",
+		read_to_earn.DAPI_ACTIVITIES_URL,
+		session=http_session,
+		headers=headers,
+		json_body=payload,
+		max_retries=max_retries,
+		sleep_fn=sleep_fn,
+	)
+
+	if resp is not None and resp.status_code == 401:
+		refreshed, reauth_err = read_to_earn.reauthorize_token(
+			session=http_session,
+			driver=driver,
+			account=account,
+			token_data=token_data,
+			sleep_fn=sleep_fn,
+		)
+		if refreshed and refreshed.get("access_token"):
+			token_data = refreshed
+			current_token = str(refreshed["access_token"])
+			headers = read_to_earn.api_headers(
+				current_token,
+				include_content_type=True,
+				country=target_country,
+				partner_id=DEFAULT_PARTNER_ID,
+				flights=DEFAULT_FLIGHTS,
+			)
+			resp, post_err = read_to_earn.request_with_retries(
+				"POST",
+				read_to_earn.DAPI_ACTIVITIES_URL,
+				session=http_session,
+				headers=headers,
+				json_body=payload,
+				max_retries=max_retries,
+				sleep_fn=sleep_fn,
+			)
+		elif reauth_err:
+			post_err = reauth_err
+
+	return resp, token_data, post_err
+
+
+def _evaluate_activity_response(
+	resp: Any | None,
+	post_err: str | None,
+	points_before: int | None,
+) -> tuple[dict[str, Any] | None, int, int | None, str | None]:
+	"""Return (parsed_body, awarded_points, points_after, error_reason)."""
+	if resp is None:
+		return None, 0, points_before, "network_error"
+	if resp.status_code == 401:
+		return None, 0, points_before, "unauthorized"
+	if resp.status_code != 200:
+		return None, 0, points_before, f"http_{resp.status_code}"
+
+	try:
+		post_body = resp.json()
+	except ValueError:
+		return None, 0, points_before, "invalid_response"
+
+	points_after = read_to_earn.extract_balance(post_body)
+	if points_after is None:
+		points_after = points_before
+
+	awarded = read_to_earn.extract_activity_points(post_body)
+	if awarded is None:
+		if points_before is not None and points_after is not None and points_after > points_before:
+			awarded = points_after - points_before
+		else:
+			awarded = 0
+
+	return post_body, max(0, awarded), points_after, None
 
 
 def _run_daily_checkin_impl(
@@ -265,6 +446,9 @@ def _run_daily_checkin_impl(
 		current_token,
 		max_retries=max_retries,
 		sleep_fn=sleep_fn,
+		country=target_country,
+		partner_id=DEFAULT_PARTNER_ID,
+		flights=DEFAULT_FLIGHTS,
 	)
 	if status_code == 401:
 		refreshed, reauth_err = read_to_earn.reauthorize_token(
@@ -282,6 +466,9 @@ def _run_daily_checkin_impl(
 				current_token,
 				max_retries=max_retries,
 				sleep_fn=sleep_fn,
+				country=target_country,
+				partner_id=DEFAULT_PARTNER_ID,
+				flights=DEFAULT_FLIGHTS,
 			)
 		elif reauth_err:
 			me_err = reauth_err
@@ -295,7 +482,8 @@ def _run_daily_checkin_impl(
 
 	points_before = read_to_earn.extract_balance(me_body)
 	promo = find_daily_checkin_promotion(me_body)
-	if promo is None:
+	flyout_promo = find_bingflyout_checkin_promotion(me_body)
+	if promo is None and flyout_promo is None:
 		logger.info("Daily Check-In promotion absent for %s; skipping.", account_label)
 		return DailyCheckInResult(
 			points_before=points_before,
@@ -305,7 +493,7 @@ def _run_daily_checkin_impl(
 		)
 
 	progress_before = parse_checkin_progress_from_promotions(me_body)
-	if is_checked_in_today(promo, now=now):
+	if is_checked_in_today(promo, now=now, flyout_promo=flyout_promo):
 		logger.info("Daily Check-In already completed today for %s (%s).", account_label, progress_before)
 		return DailyCheckInResult(
 			points_before=points_before,
@@ -319,10 +507,10 @@ def _run_daily_checkin_impl(
 			reason="already_completed",
 		)
 
-	attrs = promo.get("attributes") if isinstance(promo.get("attributes"), dict) else {}
+	attrs = promo.get("attributes") if isinstance(promo, dict) and isinstance(promo.get("attributes"), dict) else {}
 	offer_id = str(attrs.get("offerid") or DEFAULT_OFFER_ID).strip() or DEFAULT_OFFER_ID
 	local_now = _local_now(now)
-	payload = {
+	primary_payload = {
 		"amount": 1,
 		"country": target_country,
 		"id": str(uuid.uuid4()),
@@ -334,54 +522,22 @@ def _run_daily_checkin_impl(
 			"timezoneOffset": _format_timezone_offset(local_now),
 		},
 	}
-	extra_headers = {
-		"x-rewards-appid": DEFAULT_APP_ID,
-		"x-rewards-country": target_country,
-	}
 
-	resp, post_err = read_to_earn.request_with_retries(
-		"POST",
-		read_to_earn.DAPI_ACTIVITIES_URL,
-		session=http_session,
-		headers=read_to_earn.api_headers(
-			current_token,
-			include_content_type=True,
-			extra_headers=extra_headers,
-		),
-		json_body=payload,
+	resp, token_data, post_err = _post_activity_with_reauth(
+		http_session=http_session,
+		driver=driver,
+		account=account,
+		token_data=token_data,
+		payload=primary_payload,
+		target_country=target_country,
 		max_retries=max_retries,
 		sleep_fn=sleep_fn,
 	)
+	current_token = str(token_data["access_token"])
 
-	if resp is not None and resp.status_code == 401:
-		refreshed, reauth_err = read_to_earn.reauthorize_token(
-			session=http_session,
-			driver=driver,
-			account=account,
-			token_data=token_data,
-			sleep_fn=sleep_fn,
-		)
-		if refreshed and refreshed.get("access_token"):
-			token_data = refreshed
-			current_token = str(refreshed["access_token"])
-			resp, post_err = read_to_earn.request_with_retries(
-				"POST",
-				read_to_earn.DAPI_ACTIVITIES_URL,
-				session=http_session,
-				headers=read_to_earn.api_headers(
-					current_token,
-					include_content_type=True,
-					extra_headers=extra_headers,
-				),
-				json_body=payload,
-				max_retries=max_retries,
-				sleep_fn=sleep_fn,
-			)
-		elif reauth_err:
-			post_err = reauth_err
-
-	if resp is None:
-		err_msg = post_err or "Network failure posting Daily Check-In activity"
+	_, awarded, points_after, err_reason = _evaluate_activity_response(resp, post_err, points_before)
+	if err_reason is not None:
+		err_msg = post_err or f"Daily Check-In failed ({err_reason})"
 		logger.warning("Daily Check-In failed for %s: %s", account_label, err_msg)
 		errors.append(err_msg)
 		return DailyCheckInResult(
@@ -389,66 +545,60 @@ def _run_daily_checkin_impl(
 			points_after=points_before,
 			progress_before=progress_before,
 			progress_after=progress_before,
-			reason="network_error",
+			reason=err_reason,
 			errors=tuple(errors),
 		)
 
-	if resp.status_code == 401:
-		err_msg = post_err or "HTTP 401 Unauthorized posting Daily Check-In activity"
-		logger.warning("Daily Check-In unauthorized for %s: %s", account_label, err_msg)
-		errors.append(err_msg)
-		return DailyCheckInResult(
-			points_before=points_before,
-			points_after=points_before,
-			progress_before=progress_before,
-			progress_after=progress_before,
-			reason="unauthorized",
-			errors=tuple(errors),
+	delta = (
+		points_after - points_before
+		if points_before is not None and points_after is not None and points_after > points_before
+		else 0
+	)
+	if awarded == 0 and delta == 0:
+		logger.info("Daily Check-In primary type=%d returned 0 points for %s; trying V2 fallback.", DEFAULT_ACTIVITY_TYPE, account_label)
+		v2_payload = {
+			"amount": 1,
+			"attributes": {},
+			"id": str(uuid.uuid4()),
+			"type": DEFAULT_V2_ACTIVITY_TYPE,
+			"country": target_country,
+			"risk_context": {},
+			"channel": "SAAndroid",
+		}
+		v2_resp, token_data, v2_err = _post_activity_with_reauth(
+			http_session=http_session,
+			driver=driver,
+			account=account,
+			token_data=token_data,
+			payload=v2_payload,
+			target_country=target_country,
+			max_retries=max_retries,
+			sleep_fn=sleep_fn,
+		)
+		current_token = str(token_data["access_token"])
+		_, v2_awarded, v2_points_after, v2_err_reason = _evaluate_activity_response(v2_resp, v2_err, points_before)
+		if v2_err_reason is not None:
+			err_msg = v2_err or f"Daily Check-In V2 fallback failed ({v2_err_reason})"
+			logger.warning("Daily Check-In V2 fallback failed for %s: %s", account_label, err_msg)
+			errors.append(err_msg)
+			return DailyCheckInResult(
+				points_before=points_before,
+				points_after=points_after,
+				progress_before=progress_before,
+				progress_after=progress_before,
+				reason=v2_err_reason,
+				errors=tuple(errors),
+			)
+		awarded = v2_awarded
+		points_after = v2_points_after
+		delta = (
+			points_after - points_before
+			if points_before is not None and points_after is not None and points_after > points_before
+			else 0
 		)
 
-	if resp.status_code != 200:
-		err_msg = post_err or f"HTTP {resp.status_code} posting Daily Check-In activity"
-		logger.warning("Daily Check-In stopped for %s: %s", account_label, err_msg)
-		errors.append(err_msg)
-		return DailyCheckInResult(
-			points_before=points_before,
-			points_after=points_before,
-			progress_before=progress_before,
-			progress_after=progress_before,
-			reason=f"http_{resp.status_code}",
-			errors=tuple(errors),
-		)
-
-	try:
-		post_body = resp.json()
-	except ValueError:
-		err_msg = "Non-JSON response from /dapi/me/activities"
-		logger.warning("Daily Check-In stopped for %s: %s", account_label, err_msg)
-		errors.append(err_msg)
-		return DailyCheckInResult(
-			points_before=points_before,
-			points_after=points_before,
-			progress_before=progress_before,
-			progress_after=progress_before,
-			reason="invalid_response",
-			errors=tuple(errors),
-		)
-
-	points_after = read_to_earn.extract_balance(post_body)
-	if points_after is None:
-		points_after = points_before
-
-	awarded = read_to_earn.extract_activity_points(post_body)
-	if awarded is None:
-		if points_before is not None and points_after is not None and points_after > points_before:
-			awarded = points_after - points_before
-		else:
-			awarded = 0
-
-	checked_in = awarded > 0
-	points_earned = max(0, awarded)
-	if points_before is not None and points_after is not None and points_after > points_before:
-		points_earned = max(points_earned, points_after - points_before)
+	points_earned = max(awarded, delta)
+	checked_in = points_earned > 0
 
 	progress_after = progress_before
 	final_complete = checked_in
@@ -457,17 +607,21 @@ def _run_daily_checkin_impl(
 		current_token,
 		max_retries=0,
 		sleep_fn=sleep_fn,
+		country=target_country,
+		partner_id=DEFAULT_PARTNER_ID,
+		flights=DEFAULT_FLIGHTS,
 	)
 	if final_status == 200 and final_me is not None:
 		final_bal = read_to_earn.extract_balance(final_me)
 		if final_bal is not None:
 			points_after = final_bal
 		final_promo = find_daily_checkin_promotion(final_me)
+		final_flyout = find_bingflyout_checkin_promotion(final_me)
 		parsed_after = parse_checkin_progress_from_promotions(final_me)
 		if parsed_after is not None:
 			progress_after = parsed_after
-		if final_promo is not None:
-			final_complete = checked_in or is_checked_in_today(final_promo, now=now)
+		if final_promo is not None or final_flyout is not None:
+			final_complete = checked_in or is_checked_in_today(final_promo, now=now, flyout_promo=final_flyout)
 	elif final_err:
 		logger.debug("Final /dapi/me check failed for %s: %s", account_label, final_err)
 
