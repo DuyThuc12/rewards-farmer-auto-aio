@@ -6,8 +6,9 @@ visual_search.json
 !nouns.txt
 Todo.md
 data-dir/
+data-dir-r2e/
 __pycache__/
 .env
 .venv*
-/runs/
+runs/
 !tests/fixtures/*.txt
