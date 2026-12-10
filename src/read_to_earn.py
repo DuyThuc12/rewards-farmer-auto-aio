@@ -87,13 +87,16 @@ def _default_country() -> str:
 	return os.environ.get(COUNTRY_ENV_VAR, DEFAULT_COUNTRY).strip().lower() or DEFAULT_COUNTRY
 
 
-def _parse_int(value: Any) -> int | None:
+def parse_int(value: Any) -> int | None:
 	if value is None or isinstance(value, bool):
 		return None
 	try:
 		return int(str(value).strip())
 	except (TypeError, ValueError):
 		return None
+
+
+_parse_int = parse_int
 
 
 def parse_progress_from_text(text: str) -> tuple[int, int] | None:
@@ -115,7 +118,7 @@ def parse_progress_from_text(text: str) -> tuple[int, int] | None:
 	return None
 
 
-def _extract_promotions_list(payload: dict[str, Any] | list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+def extract_promotions_list(payload: dict[str, Any] | list[dict[str, Any]]) -> list[dict[str, Any]] | None:
 	if isinstance(payload, list):
 		return [item for item in payload if isinstance(item, dict)]
 	if isinstance(payload, dict):
@@ -127,9 +130,12 @@ def _extract_promotions_list(payload: dict[str, Any] | list[dict[str, Any]]) -> 
 	return None
 
 
+_extract_promotions_list = extract_promotions_list
+
+
 def find_read_to_earn_promotion(payload: dict[str, Any] | list[dict[str, Any]]) -> dict[str, Any] | None:
 	"""Locate the Read-to-Earn promotion object from a `/dapi/me` payload or list."""
-	promotions = _extract_promotions_list(payload)
+	promotions = extract_promotions_list(payload)
 	if not promotions:
 		return None
 
@@ -187,18 +193,26 @@ def _is_promotion_complete(promo: dict[str, Any], progress: tuple[int, int] | No
 	return False
 
 
-def _extract_balance(me_payload: Any) -> int | None:
+def extract_balance(me_payload: Any) -> int | None:
 	if not isinstance(me_payload, dict):
 		return None
 	resp = me_payload.get("response")
 	if isinstance(resp, dict):
-		bal = _parse_int(resp.get("balance"))
+		bal = parse_int(resp.get("balance"))
 		if bal is not None:
 			return bal
-	return _parse_int(me_payload.get("balance"))
+	return parse_int(me_payload.get("balance"))
 
 
-def _api_headers(access_token: str, *, include_content_type: bool = False) -> dict[str, str]:
+_extract_balance = extract_balance
+
+
+def api_headers(
+	access_token: str,
+	*,
+	include_content_type: bool = False,
+	extra_headers: dict[str, str] | None = None,
+) -> dict[str, str]:
 	headers = {
 		"Authorization": f"Bearer {access_token}",
 		"Accept": "application/json",
@@ -206,7 +220,12 @@ def _api_headers(access_token: str, *, include_content_type: bool = False) -> di
 	}
 	if include_content_type:
 		headers["Content-Type"] = "application/json"
+	if extra_headers:
+		headers.update(extra_headers)
 	return headers
+
+
+_api_headers = api_headers
 
 
 def read_progress(source: Any, *, access_token: str | None = None) -> tuple[int, int] | None:
@@ -314,13 +333,16 @@ def save_cached_token(account: accounts.Account | None, token_data: dict[str, An
 		logger.warning("Could not save OAuth token cache: %s", log_utils.exception_summary(exc))
 
 
-def _token_is_fresh(token_data: dict[str, Any], now: float | None = None) -> bool:
+def token_is_fresh(token_data: dict[str, Any], now: float | None = None) -> bool:
 	if not token_data.get("access_token"):
 		return False
 	fetched_at = float(token_data.get("fetched_at") or token_data.get("_fetched_at") or 0.0)
-	expires_in = _parse_int(token_data.get("expires_in")) or 0
+	expires_in = parse_int(token_data.get("expires_in")) or 0
 	current = time.time() if now is None else now
 	return (current - fetched_at) < max(0, expires_in - 60)
+
+
+_token_is_fresh = token_is_fresh
 
 
 def refresh_oauth_token(
@@ -456,7 +478,7 @@ def has_usable_cached_token(account: accounts.Account | None) -> bool:
 	return _token_is_fresh(cached) or bool(cached.get("refresh_token"))
 
 
-def _resolve_initial_token(
+def resolve_initial_token(
 	*,
 	session: Any,
 	driver: Any,
@@ -504,7 +526,10 @@ def _resolve_initial_token(
 	return token_data, None, None
 
 
-def _reauthorize_token(
+_resolve_initial_token = resolve_initial_token
+
+
+def reauthorize_token(
 	*,
 	session: Any,
 	driver: Any,
@@ -534,7 +559,10 @@ def _reauthorize_token(
 	return None, "HTTP 401 Unauthorized and token refresh unavailable"
 
 
-def _request_with_retries(
+_reauthorize_token = reauthorize_token
+
+
+def request_with_retries(
 	method: str,
 	url: str,
 	*,
@@ -583,7 +611,10 @@ def _request_with_retries(
 	return None, last_error or "Request failed"
 
 
-def _fetch_me(
+_request_with_retries = request_with_retries
+
+
+def fetch_me(
 	session: Any,
 	access_token: str,
 	*,
@@ -614,7 +645,10 @@ def _fetch_me(
 	return 200, body, None
 
 
-def _extract_activity_points(post_body: Any) -> int | None:
+_fetch_me = fetch_me
+
+
+def extract_activity_points(post_body: Any) -> int | None:
 	if not isinstance(post_body, dict):
 		return None
 	resp_obj = post_body.get("response")
@@ -624,8 +658,11 @@ def _extract_activity_points(post_body: Any) -> int | None:
 	elif isinstance(post_body.get("activity"), dict):
 		activity = post_body["activity"]
 	if isinstance(activity, dict):
-		return _parse_int(activity.get("p"))
+		return parse_int(activity.get("p"))
 	return None
+
+
+_extract_activity_points = extract_activity_points
 
 
 def _run_read_to_earn_impl(
