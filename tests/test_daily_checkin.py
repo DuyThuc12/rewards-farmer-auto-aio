@@ -111,26 +111,33 @@ def make_bingflyout_promo(
 	current_step=0,
 	total_steps=7,
 	streak_enabled=True,
+	title_arg0=None,
+	title_arg1=None,
 ):
+	attrs = {
+		"offerid": "DailyCheckIn_Parent_PuzzleOffer",
+		"type": "daily_checkin",
+		"progress": "0",
+		"max": "1000",
+		"point_max": "1000",
+		"activityProgress": "1",
+		"activity_max": "12",
+		"isNewDashFlight": "True",
+		"partner_sapphire_streakEnabled": "True" if streak_enabled else "False",
+		"partner_sapphire_completed": "True" if completed else "False",
+		"partner_sapphire_currentStep": str(current_step),
+		"partner_sapphire_totalSteps": str(total_steps),
+		"partner_sapphire_points": "[5,5,10,10,15,15,50]",
+		"partner_sapphire_title": "DailyCheckIn_Sapphire_Title",
+	}
+	if title_arg0 is not None:
+		attrs["partner_sapphire_titleArg0"] = str(title_arg0)
+	if title_arg1 is not None:
+		attrs["partner_sapphire_titleArg1"] = str(title_arg1)
 	return {
 		"name": "BingFlyout_Layout_DailyCheckIn",
 		"priority": 1,
-		"attributes": {
-			"offerid": "DailyCheckIn_Parent_PuzzleOffer",
-			"type": "daily_checkin",
-			"progress": "0",
-			"max": "1000",
-			"point_max": "1000",
-			"activityProgress": "1",
-			"activity_max": "12",
-			"isNewDashFlight": "True",
-			"partner_sapphire_streakEnabled": "True" if streak_enabled else "False",
-			"partner_sapphire_completed": "True" if completed else "False",
-			"partner_sapphire_currentStep": str(current_step),
-			"partner_sapphire_totalSteps": str(total_steps),
-			"partner_sapphire_points": "[5,5,10,10,15,15,50]",
-			"partner_sapphire_title": "DailyCheckIn_Sapphire_Title",
-		},
+		"attributes": attrs,
 	}
 
 
@@ -209,7 +216,7 @@ class RunDailyCheckInTests(unittest.TestCase):
 		self.vn_tz = timezone(timedelta(hours=7))
 		self.local_now = datetime(2026, 12, 10, 12, 15, 0, tzinfo=self.vn_tz)
 
-	def test_first_time_checkin_posts_type_101_and_credits_points(self):
+	def test_first_time_checkin_posts_type_103_and_credits_points(self):
 		state = {
 			"balance": 180,
 			"progress": 0,
@@ -243,18 +250,12 @@ class RunDailyCheckInTests(unittest.TestCase):
 		self.assertEqual(len(session.post_calls), 1)
 		call = session.post_calls[0]
 		self.assertEqual(call["url"], read_to_earn.DAPI_ACTIVITIES_URL)
-		self.assertEqual(call["json"]["type"], 101)
+		self.assertEqual(call["json"]["type"], 103)
 		self.assertEqual(call["json"]["amount"], 1)
 		self.assertEqual(call["json"]["country"], "vn")
-		self.assertEqual(
-			call["json"]["attributes"],
-			{
-				"offerid": "Gamification_Sapphire_DailyCheckIn",
-				"date": "20261210",
-				"signIn": False,
-				"timezoneOffset": "+07:00:00",
-			},
-		)
+		self.assertEqual(call["json"]["channel"], "SAAndroid")
+		self.assertEqual(call["json"]["attributes"], {})
+		self.assertEqual(call["json"]["risk_context"], {})
 		self.assertEqual(call["headers"]["X-Rewards-AppId"], daily_checkin.DEFAULT_APP_ID)
 		self.assertEqual(call["headers"]["X-Rewards-Country"], "vn")
 		self.assertEqual(call["headers"]["X-Rewards-Language"], "en-US")
@@ -399,10 +400,13 @@ class RunDailyCheckInTests(unittest.TestCase):
 		self.assertEqual(unexpected.reason, "unexpected_error")
 		self.assertTrue(any("kaboom" in err for err in unexpected.errors))
 
-	def test_bingflyout_does_not_hijack_offerid_and_uses_sapphire_step_progress(self):
+	def test_bingflyout_does_not_hijack_offerid_and_skips_when_title_args_complete(self):
 		payload = make_checkin_me_payload(balance=185, progress=1, last_updated="0001-01-01T00:00:00.0000000+00:00")
 		# Put BingFlyout BEFORE Gamification_Sapphire_DailyCheckIn_Promotion.
-		payload["response"]["promotions"].insert(0, make_bingflyout_promo(completed=True, current_step=1, total_steps=7))
+		payload["response"]["promotions"].insert(
+			0,
+			make_bingflyout_promo(completed=True, current_step=1, total_steps=7, title_arg0=1, title_arg1=1),
+		)
 
 		sapphire = daily_checkin.find_daily_checkin_promotion(payload)
 		self.assertIsNotNone(sapphire)
@@ -418,12 +422,13 @@ class RunDailyCheckInTests(unittest.TestCase):
 		self.assertEqual(res.progress_before, (1, 7))
 		self.assertEqual(res.progress_after, (1, 7))
 
-	def test_primary_zero_points_falls_back_to_v2_type_103_and_parses_give_points(self):
+	def test_v2_posts_type_103_even_when_legacy_completed_true_if_title_arg0_is_zero(self):
 		state = {
-			"balance": 185,
-			"step": 1,
-			"completed": False,
-			"last_updated": "2026-12-09T05:00:00.0000000+00:00",
+			"balance": 220,
+			"step": 2,
+			"arg0": 0,
+			"completed": True,
+			"last_updated": "2026-12-10T05:00:00.0000000+00:00",
 		}
 
 		def handle_get(url, **kw):
@@ -434,13 +439,17 @@ class RunDailyCheckInTests(unittest.TestCase):
 			)
 			payload["response"]["promotions"].insert(
 				0,
-				make_bingflyout_promo(completed=state["completed"], current_step=state["step"], total_steps=7),
+				make_bingflyout_promo(
+					completed=state["completed"],
+					current_step=state["step"],
+					total_steps=7,
+					title_arg0=state["arg0"],
+					title_arg1=1,
+				),
 			)
 			return FakeResponse(200, payload)
 
 		def handle_post(url, json=None, headers=None, **kw):
-			if json["type"] == 101:
-				return FakeResponse(200, {"response": {"balance": state["balance"], "activity": {"p": 0}}})
 			self.assertEqual(json["type"], 103)
 			self.assertEqual(json["amount"], 1)
 			self.assertEqual(json["attributes"], {})
@@ -449,9 +458,7 @@ class RunDailyCheckInTests(unittest.TestCase):
 			self.assertEqual(headers["X-Rewards-PartnerId"], "startapp")
 			self.assertEqual(headers["X-Rewards-Flights"], "rwgobig")
 			state["balance"] += 5
-			state["step"] = 2
-			state["completed"] = True
-			state["last_updated"] = "2026-12-10T05:15:00.0000000+00:00"
+			state["arg0"] = 1
 			return FakeResponse(
 				200,
 				{
@@ -465,14 +472,33 @@ class RunDailyCheckInTests(unittest.TestCase):
 		session = FakeSession(get_handler=handle_get, post_handler=handle_post)
 		res = daily_checkin.run_daily_checkin(session, self.account, access_token="tok-123", now=self.local_now)
 
-		self.assertEqual([c["json"]["type"] for c in session.post_calls], [101, 103])
+		self.assertEqual([c["json"]["type"] for c in session.post_calls], [103])
 		self.assertTrue(res.checked_in)
 		self.assertTrue(res.completed)
-		self.assertEqual(res.points_before, 185)
-		self.assertEqual(res.points_after, 190)
+		self.assertEqual(res.points_before, 220)
+		self.assertEqual(res.points_after, 225)
 		self.assertEqual(res.points_earned, 5)
-		self.assertEqual(res.progress_before, (1, 7))
+		self.assertEqual(res.progress_before, (2, 7))
 		self.assertEqual(res.progress_after, (2, 7))
+		self.assertEqual(res.errors, ())
+
+	def test_type_103_zero_points_returns_zero_award_without_legacy_fallback(self):
+		payload = make_checkin_me_payload(balance=220, progress=2, last_updated="0001-01-01T00:00:00.0000000+00:00")
+		payload["response"]["promotions"].insert(
+			0,
+			make_bingflyout_promo(completed=False, current_step=2, total_steps=7, title_arg0=0, title_arg1=1),
+		)
+		session = FakeSession(
+			get_handler=lambda url, **kw: FakeResponse(200, payload),
+			post_handler=lambda url, **kw: FakeResponse(200, {"response": {"balance": 220, "activity": {"p": 0}}}),
+		)
+
+		res = daily_checkin.run_daily_checkin(session, self.account, access_token="tok-123", now=self.local_now)
+
+		self.assertEqual([c["json"]["type"] for c in session.post_calls], [103])
+		self.assertFalse(res.checked_in)
+		self.assertEqual(res.points_earned, 0)
+		self.assertEqual(res.reason, "zero_award")
 		self.assertEqual(res.errors, ())
 
 

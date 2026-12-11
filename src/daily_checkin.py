@@ -23,8 +23,7 @@ DEFAULT_OFFER_ID = "Gamification_Sapphire_DailyCheckIn"
 DEFAULT_APP_ID = read_to_earn.DEFAULT_APP_ID
 DEFAULT_PARTNER_ID = "startapp"
 DEFAULT_FLIGHTS = "rwgobig"
-DEFAULT_ACTIVITY_TYPE = 101
-DEFAULT_V2_ACTIVITY_TYPE = 103
+DEFAULT_ACTIVITY_TYPE = 103
 
 CHECKIN_LABELS = (
 	"daily check-in",
@@ -119,7 +118,17 @@ def parse_bingflyout_sapphire_state(promo: dict[str, Any] | None) -> dict[str, A
 		if raw_enabled is not None
 		else None
 	)
-	completed = str(attrs.get("partner_sapphire_completed") or "").strip().lower() == "true"
+	title_arg0 = read_to_earn.parse_int(attrs.get("partner_sapphire_titleArg0"))
+	title_arg1 = read_to_earn.parse_int(attrs.get("partner_sapphire_titleArg1"))
+	daily_progress = (
+		(title_arg0, title_arg1)
+		if title_arg0 is not None and title_arg1 is not None
+		else None
+	)
+	if title_arg0 is not None and title_arg1 is not None and title_arg1 > 0:
+		completed = title_arg0 >= title_arg1
+	else:
+		completed = str(attrs.get("partner_sapphire_completed") or "").strip().lower() == "true"
 	current_step = read_to_earn.parse_int(attrs.get("partner_sapphire_currentStep"))
 	total_steps = read_to_earn.parse_int(attrs.get("partner_sapphire_totalSteps"))
 	progress = (current_step, total_steps) if current_step is not None and total_steps is not None else None
@@ -127,6 +136,7 @@ def parse_bingflyout_sapphire_state(promo: dict[str, Any] | None) -> dict[str, A
 		"streak_enabled": streak_enabled,
 		"completed": completed,
 		"progress": progress,
+		"daily_progress": daily_progress,
 	}
 
 
@@ -217,15 +227,20 @@ def is_checked_in_today(
 	now: datetime | None = None,
 	flyout_promo: dict[str, Any] | None = None,
 ) -> bool:
-	"""Return True if today's Sapphire Daily Check-In is already complete.
+	"""Return True if today's Sapphire Daily Check-In (V2) is already complete.
 
-	Checks `BingFlyout_Layout_DailyCheckIn.partner_sapphire_completed` when
-	present, and falls back to `Gamification_Sapphire_DailyCheckIn.last_updated`
-	converted to the local timezone (`complete` on the legacy promo stays "False").
+	When `BingFlyout_Layout_DailyCheckIn` is present, prefers
+	`partner_sapphire_titleArg0 >= partner_sapphire_titleArg1` (the live V2
+	`Check-in: x/1` counter), falling back to `partner_sapphire_completed` when
+	title args are absent. Only falls back to `Gamification_Sapphire_DailyCheckIn`
+	`last_updated` when `BingFlyout` is absent.
 	"""
 	flyout_state = parse_bingflyout_sapphire_state(flyout_promo)
-	if flyout_state and flyout_state["completed"]:
-		return True
+	if flyout_state is not None:
+		daily_progress = flyout_state.get("daily_progress")
+		if daily_progress is not None and daily_progress[1] > 0:
+			return daily_progress[0] >= daily_progress[1]
+		return bool(flyout_state["completed"])
 
 	if not isinstance(promo, dict):
 		return False
@@ -507,20 +522,14 @@ def _run_daily_checkin_impl(
 			reason="already_completed",
 		)
 
-	attrs = promo.get("attributes") if isinstance(promo, dict) and isinstance(promo.get("attributes"), dict) else {}
-	offer_id = str(attrs.get("offerid") or DEFAULT_OFFER_ID).strip() or DEFAULT_OFFER_ID
-	local_now = _local_now(now)
-	primary_payload = {
+	payload = {
 		"amount": 1,
-		"country": target_country,
+		"attributes": {},
 		"id": str(uuid.uuid4()),
 		"type": DEFAULT_ACTIVITY_TYPE,
-		"attributes": {
-			"offerid": offer_id,
-			"date": local_now.strftime("%Y%m%d"),
-			"signIn": False,
-			"timezoneOffset": _format_timezone_offset(local_now),
-		},
+		"country": target_country,
+		"risk_context": {},
+		"channel": "SAAndroid",
 	}
 
 	resp, token_data, post_err = _post_activity_with_reauth(
@@ -528,7 +537,7 @@ def _run_daily_checkin_impl(
 		driver=driver,
 		account=account,
 		token_data=token_data,
-		payload=primary_payload,
+		payload=payload,
 		target_country=target_country,
 		max_retries=max_retries,
 		sleep_fn=sleep_fn,
@@ -554,48 +563,6 @@ def _run_daily_checkin_impl(
 		if points_before is not None and points_after is not None and points_after > points_before
 		else 0
 	)
-	if awarded == 0 and delta == 0:
-		logger.info("Daily Check-In primary type=%d returned 0 points for %s; trying V2 fallback.", DEFAULT_ACTIVITY_TYPE, account_label)
-		v2_payload = {
-			"amount": 1,
-			"attributes": {},
-			"id": str(uuid.uuid4()),
-			"type": DEFAULT_V2_ACTIVITY_TYPE,
-			"country": target_country,
-			"risk_context": {},
-			"channel": "SAAndroid",
-		}
-		v2_resp, token_data, v2_err = _post_activity_with_reauth(
-			http_session=http_session,
-			driver=driver,
-			account=account,
-			token_data=token_data,
-			payload=v2_payload,
-			target_country=target_country,
-			max_retries=max_retries,
-			sleep_fn=sleep_fn,
-		)
-		current_token = str(token_data["access_token"])
-		_, v2_awarded, v2_points_after, v2_err_reason = _evaluate_activity_response(v2_resp, v2_err, points_before)
-		if v2_err_reason is not None:
-			err_msg = v2_err or f"Daily Check-In V2 fallback failed ({v2_err_reason})"
-			logger.warning("Daily Check-In V2 fallback failed for %s: %s", account_label, err_msg)
-			errors.append(err_msg)
-			return DailyCheckInResult(
-				points_before=points_before,
-				points_after=points_after,
-				progress_before=progress_before,
-				progress_after=progress_before,
-				reason=v2_err_reason,
-				errors=tuple(errors),
-			)
-		awarded = v2_awarded
-		points_after = v2_points_after
-		delta = (
-			points_after - points_before
-			if points_before is not None and points_after is not None and points_after > points_before
-			else 0
-		)
 
 	points_earned = max(awarded, delta)
 	checked_in = points_earned > 0
