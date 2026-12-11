@@ -730,6 +730,94 @@ class ReadToEarnLabTests(unittest.TestCase):
 		read_mock.assert_called_once()
 		self.assertEqual(summary.points_earned, 35)
 
+	def test_token_cache_dir_override_keeps_profile_dir_clean(self):
+		external_dir = os.path.join(self.temp_dir, "external-data-dir")
+		os.makedirs(external_dir, exist_ok=True)
+		account = accounts.Account(name="main", user_data_dir=external_dir, profile_name="Default")
+
+		with mock.patch.dict(os.environ, {read_to_earn.TOKEN_CACHE_DIR_ENV_VAR: self.data_dir}):
+			read_to_earn.save_cached_token(
+				account,
+				{
+					"access_token": "tok-override",
+					"refresh_token": "ref-override",
+					"expires_in": 86400,
+					"fetched_at": 9999999999.0,
+				},
+			)
+			self.assertTrue(read_to_earn.has_usable_cached_token(account))
+			loaded = read_to_earn.load_cached_token(account)
+
+		self.assertIsNotNone(loaded)
+		self.assertEqual(loaded["access_token"], "tok-override")
+		expected_cache = os.path.join(self.data_dir, "main", read_to_earn.TOKEN_CACHE_FILENAME)
+		self.assertTrue(os.path.exists(expected_cache))
+		self.assertFalse(os.path.exists(os.path.join(external_dir, read_to_earn.TOKEN_CACHE_FILENAME)))
+
+	def test_run_lab_profile_dir_respects_external_lock_and_uses_r2e_token_cache(self):
+		external_dir = os.path.join(self.temp_dir, "external-data-dir")
+		os.makedirs(external_dir, exist_ok=True)
+
+		# 1. Respects run_lock inside external profile_dir when locked
+		with mock.patch.object(
+			read_to_earn_lab.run_lock,
+			"status",
+			return_value=read_to_earn_lab.run_lock.LockInfo(
+				owner="main_bot",
+				pid=1234,
+				pid_created=None,
+				run_id=None,
+				account="default",
+				since="2026-12-11T00:00:00Z",
+			),
+		) as status_mock:
+			locked_summary = read_to_earn_lab.run_lab(
+				account_name="main",
+				user_data_dir=self.data_dir,
+				profile_dir=external_dir,
+				runs_dir=self.runs_dir,
+			)
+
+		status_mock.assert_called_once_with(external_dir)
+		self.assertTrue(locked_summary.checkin.skipped)
+		self.assertEqual(locked_summary.checkin.reason, "run_lock_active")
+		self.assertTrue(locked_summary.read_to_earn.skipped)
+		self.assertEqual(locked_summary.read_to_earn.reason, "run_lock_active")
+
+		# 2. Uses cached token from user_data_dir/main without touching external_dir
+		main_account = accounts.Account(name="main", user_data_dir=external_dir, profile_name="Default")
+		with mock.patch.dict(os.environ, {read_to_earn.TOKEN_CACHE_DIR_ENV_VAR: self.data_dir}):
+			read_to_earn.save_cached_token(
+				main_account,
+				{
+					"access_token": "tok-main",
+					"refresh_token": "ref-main",
+					"expires_in": 86400,
+					"fetched_at": 9999999999.0,
+				},
+			)
+
+		expected_checkin = daily_checkin.DailyCheckInResult(points_before=100, points_after=105, checked_in=True, points_earned=5, completed=True)
+		expected_read = read_to_earn.ReadToEarnResult(points_before=105, points_after=135, articles_read=10, points_earned=30, completed=True)
+
+		with (
+			mock.patch.object(read_to_earn_lab.browser, "start_driver") as start_mock,
+			mock.patch.object(read_to_earn_lab.daily_checkin, "run_daily_checkin", return_value=expected_checkin) as checkin_mock,
+			mock.patch.object(read_to_earn_lab.read_to_earn, "run_read_to_earn", return_value=expected_read) as read_mock,
+		):
+			ok_summary = read_to_earn_lab.run_lab(
+				account_name="main",
+				user_data_dir=self.data_dir,
+				profile_dir=external_dir,
+				runs_dir=self.runs_dir,
+			)
+
+		start_mock.assert_not_called()
+		checkin_mock.assert_called_once()
+		read_mock.assert_called_once()
+		self.assertEqual(ok_summary.points_earned, 35)
+		self.assertFalse(os.path.exists(os.path.join(external_dir, read_to_earn.TOKEN_CACHE_FILENAME)))
+
 
 if __name__ == "__main__":
 	unittest.main()

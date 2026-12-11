@@ -225,6 +225,7 @@ def run_lab(
 	*,
 	account_name: str = DEFAULT_ACCOUNT,
 	user_data_dir: str = DEFAULT_USER_DATA_DIR,
+	profile_dir: str | None = None,
 	runs_dir: str = DEFAULT_RUNS_DIR,
 	max_articles: int = 10,
 	country: str = read_to_earn.DEFAULT_COUNTRY,
@@ -234,7 +235,19 @@ def run_lab(
 	run_read: bool = True,
 ) -> LabRunSummary:
 	"""Run mobile Daily Check-In and Read-to-Earn for a single lab account."""
-	account = _resolve_single_account(account_name, user_data_dir)
+	if profile_dir:
+		if not accounts.directory_name_is_valid(account_name):
+			raise ValueError(f"Invalid account directory name: {account_name!r}")
+		account = accounts.Account(
+			name=account_name,
+			user_data_dir=profile_dir,
+			profile_name=accounts.PROFILE_NAME,
+		)
+		lock_dir = profile_dir
+	else:
+		account = _resolve_single_account(account_name, user_data_dir)
+		lock_dir = user_data_dir
+
 	started_at = time.monotonic()
 	session = requests.Session()
 	extra_errors: list[str] = []
@@ -242,96 +255,107 @@ def run_lab(
 	checkin_res: daily_checkin.DailyCheckInResult | None = None if run_checkin else _disabled_checkin_result()
 	read_res: read_to_earn.ReadToEarnResult | None = None if run_read else _disabled_read_result()
 
-	if (run_checkin or run_read) and not force_browser and read_to_earn.has_usable_cached_token(account):
-		if run_checkin:
-			candidate = daily_checkin.run_daily_checkin(session, account, country=country)
-			if candidate.reason not in _AUTH_RETRY_REASONS:
-				checkin_res = candidate
-		if run_read and (not run_checkin or checkin_res is not None):
-			candidate_read = read_to_earn.run_read_to_earn(
-				session,
-				account,
-				max_articles=max_articles,
-				country=country,
-			)
-			if candidate_read.reason not in _AUTH_RETRY_REASONS:
-				read_res = candidate_read
+	prev_token_cache_dir = os.environ.get(read_to_earn.TOKEN_CACHE_DIR_ENV_VAR)
+	if profile_dir:
+		os.environ[read_to_earn.TOKEN_CACHE_DIR_ENV_VAR] = user_data_dir
 
-	needs_browser = (run_checkin and checkin_res is None) or (run_read and read_res is None)
-	if needs_browser:
-		if not Path(account.user_data_dir).exists():
-			missing_err = f"Profile directory does not exist: {account.user_data_dir}"
-			extra_errors.append(missing_err)
-			if checkin_res is None:
-				checkin_res = daily_checkin.DailyCheckInResult(skipped=True, reason="profile_missing", errors=(missing_err,))
-			if read_res is None:
-				read_res = read_to_earn.ReadToEarnResult(skipped=True, reason="profile_missing", errors=(missing_err,))
-		else:
-			active_lock = run_lock.status(user_data_dir)
-			if active_lock is not None:
-				lock_err = (
-					f"run_lock active in {user_data_dir} "
-					f"(owner={active_lock.owner}, pid={active_lock.pid}, account={active_lock.account})"
+	try:
+		if (run_checkin or run_read) and not force_browser and read_to_earn.has_usable_cached_token(account):
+			if run_checkin:
+				candidate = daily_checkin.run_daily_checkin(session, account, country=country)
+				if candidate.reason not in _AUTH_RETRY_REASONS:
+					checkin_res = candidate
+			if run_read and (not run_checkin or checkin_res is not None):
+				candidate_read = read_to_earn.run_read_to_earn(
+					session,
+					account,
+					max_articles=max_articles,
+					country=country,
 				)
-				extra_errors.append(lock_err)
+				if candidate_read.reason not in _AUTH_RETRY_REASONS:
+					read_res = candidate_read
+
+		needs_browser = (run_checkin and checkin_res is None) or (run_read and read_res is None)
+		if needs_browser:
+			if not Path(account.user_data_dir).exists():
+				missing_err = f"Profile directory does not exist: {account.user_data_dir}"
+				extra_errors.append(missing_err)
 				if checkin_res is None:
-					checkin_res = daily_checkin.DailyCheckInResult(skipped=True, reason="run_lock_active", errors=(lock_err,))
+					checkin_res = daily_checkin.DailyCheckInResult(skipped=True, reason="profile_missing", errors=(missing_err,))
 				if read_res is None:
-					read_res = read_to_earn.ReadToEarnResult(skipped=True, reason="run_lock_active", errors=(lock_err,))
+					read_res = read_to_earn.ReadToEarnResult(skipped=True, reason="profile_missing", errors=(missing_err,))
 			else:
-				lock = run_lock.acquire("read_to_earn_lab", account=account.name, directory=user_data_dir)
-				if lock is None:
-					busy_err = f"Could not acquire run_lock in {user_data_dir}"
-					extra_errors.append(busy_err)
+				active_lock = run_lock.status(lock_dir)
+				if active_lock is not None:
+					lock_err = (
+						f"run_lock active in {lock_dir} "
+						f"(owner={active_lock.owner}, pid={active_lock.pid}, account={active_lock.account})"
+					)
+					extra_errors.append(lock_err)
 					if checkin_res is None:
-						checkin_res = daily_checkin.DailyCheckInResult(skipped=True, reason="run_lock_busy", errors=(busy_err,))
+						checkin_res = daily_checkin.DailyCheckInResult(skipped=True, reason="run_lock_active", errors=(lock_err,))
 					if read_res is None:
-						read_res = read_to_earn.ReadToEarnResult(skipped=True, reason="run_lock_busy", errors=(busy_err,))
+						read_res = read_to_earn.ReadToEarnResult(skipped=True, reason="run_lock_active", errors=(lock_err,))
 				else:
-					driver = None
-					prev_headless = os.environ.get("REWARDS_HEADLESS")
-					try:
-						if headless is not None:
-							os.environ["REWARDS_HEADLESS"] = "1" if headless else "0"
-						driver = browser.start_driver(account)
-						if driver is None:
-							start_err = "Edge driver failed to start"
-							extra_errors.append(start_err)
-							if checkin_res is None:
-								checkin_res = daily_checkin.DailyCheckInResult(skipped=True, reason="browser_start_failed", errors=(start_err,))
-							if read_res is None:
-								read_res = read_to_earn.ReadToEarnResult(skipped=True, reason="browser_start_failed", errors=(start_err,))
-						else:
-							checkin_res, read_res = _execute_tasks_with_target(
-								driver,
-								session=session,
-								account=account,
-								country=country,
-								max_articles=max_articles,
-								run_checkin=run_checkin,
-								run_read=run_read,
-								checkin_res=checkin_res,
-								read_res=read_res,
-							)
-					except Exception as exc:
-						lab_err = f"{type(exc).__name__}: {log_utils.exception_summary(exc)}"
-						extra_errors.append(lab_err)
+					lock = run_lock.acquire("read_to_earn_lab", account=account.name, directory=lock_dir)
+					if lock is None:
+						busy_err = f"Could not acquire run_lock in {lock_dir}"
+						extra_errors.append(busy_err)
 						if checkin_res is None:
-							checkin_res = daily_checkin.DailyCheckInResult(skipped=True, reason="lab_error", errors=(lab_err,))
+							checkin_res = daily_checkin.DailyCheckInResult(skipped=True, reason="run_lock_busy", errors=(busy_err,))
 						if read_res is None:
-							read_res = read_to_earn.ReadToEarnResult(skipped=True, reason="lab_error", errors=(lab_err,))
-					finally:
-						if headless is not None:
-							if prev_headless is None:
-								os.environ.pop("REWARDS_HEADLESS", None)
+							read_res = read_to_earn.ReadToEarnResult(skipped=True, reason="run_lock_busy", errors=(busy_err,))
+					else:
+						driver = None
+						prev_headless = os.environ.get("REWARDS_HEADLESS")
+						try:
+							if headless is not None:
+								os.environ["REWARDS_HEADLESS"] = "1" if headless else "0"
+							driver = browser.start_driver(account)
+							if driver is None:
+								start_err = "Edge driver failed to start"
+								extra_errors.append(start_err)
+								if checkin_res is None:
+									checkin_res = daily_checkin.DailyCheckInResult(skipped=True, reason="browser_start_failed", errors=(start_err,))
+								if read_res is None:
+									read_res = read_to_earn.ReadToEarnResult(skipped=True, reason="browser_start_failed", errors=(start_err,))
 							else:
-								os.environ["REWARDS_HEADLESS"] = prev_headless
-						if driver is not None:
-							try:
-								driver.quit()
-							except Exception as exc:
-								logger.warning("Driver cleanup error: %s", log_utils.exception_summary(exc))
-						lock.release()
+								checkin_res, read_res = _execute_tasks_with_target(
+									driver,
+									session=session,
+									account=account,
+									country=country,
+									max_articles=max_articles,
+									run_checkin=run_checkin,
+									run_read=run_read,
+									checkin_res=checkin_res,
+									read_res=read_res,
+								)
+						except Exception as exc:
+							lab_err = f"{type(exc).__name__}: {log_utils.exception_summary(exc)}"
+							extra_errors.append(lab_err)
+							if checkin_res is None:
+								checkin_res = daily_checkin.DailyCheckInResult(skipped=True, reason="lab_error", errors=(lab_err,))
+							if read_res is None:
+								read_res = read_to_earn.ReadToEarnResult(skipped=True, reason="lab_error", errors=(lab_err,))
+						finally:
+							if headless is not None:
+								if prev_headless is None:
+									os.environ.pop("REWARDS_HEADLESS", None)
+								else:
+									os.environ["REWARDS_HEADLESS"] = prev_headless
+							if driver is not None:
+								try:
+									driver.quit()
+								except Exception as exc:
+									logger.warning("Driver cleanup error: %s", log_utils.exception_summary(exc))
+							lock.release()
+	finally:
+		if profile_dir:
+			if prev_token_cache_dir is None:
+				os.environ.pop(read_to_earn.TOKEN_CACHE_DIR_ENV_VAR, None)
+			else:
+				os.environ[read_to_earn.TOKEN_CACHE_DIR_ENV_VAR] = prev_token_cache_dir
 
 	assert checkin_res is not None
 	assert read_res is not None
@@ -411,6 +435,7 @@ def main(argv: list[str] | None = None) -> int:
 	parser = argparse.ArgumentParser(description="Standalone mobile Daily Check-In + Read-to-Earn lab runner.")
 	parser.add_argument("--account", default=DEFAULT_ACCOUNT, help="Account profile name (default: r2e-test)")
 	parser.add_argument("--user-data-dir", default=DEFAULT_USER_DATA_DIR, help="Root profile directory (default: data-dir-r2e)")
+	parser.add_argument("--profile-dir", default=None, help="Direct Edge profile root dir (e.g. ..\\rewards-farmer\\data-dir) to reuse existing sign-in while storing token cache in --user-data-dir")
 	parser.add_argument("--runs-dir", default=DEFAULT_RUNS_DIR, help="Directory for JSONL logs (default: runs/r2e)")
 	parser.add_argument("--max-articles", type=int, default=10, help="Maximum articles to read (default: 10)")
 	parser.add_argument("--country", default=read_to_earn.DEFAULT_COUNTRY, help="Country code for activities API (default: vn)")
@@ -424,6 +449,7 @@ def main(argv: list[str] | None = None) -> int:
 		summary = run_lab(
 			account_name=args.account,
 			user_data_dir=args.user_data_dir,
+			profile_dir=args.profile_dir,
 			runs_dir=args.runs_dir,
 			max_articles=args.max_articles,
 			country=args.country,

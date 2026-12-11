@@ -46,6 +46,7 @@ DEFAULT_APP_ID = f"SAAndroid/{DEFAULT_APP_VERSION}"
 DEFAULT_LANGUAGE = "en-US"
 
 TOKEN_CACHE_FILENAME = ".r2e_oauth_token.json"
+TOKEN_CACHE_DIR_ENV_VAR = "R2E_TOKEN_CACHE_DIR"
 DEFAULT_COUNTRY = "vn"
 DEFAULT_ACTIVITY_TYPE = 101
 DEFAULT_DELAY_RANGE = (2.0, 6.0)
@@ -310,7 +311,19 @@ def _token_from_session_headers(session: Any) -> str | None:
 
 
 def _token_cache_path(account: accounts.Account | None) -> Path | None:
-	if account is None or not getattr(account, "user_data_dir", None):
+	if account is None:
+		return None
+	override = os.environ.get(TOKEN_CACHE_DIR_ENV_VAR, "").strip()
+	if override:
+		raw_name = getattr(account, "name", "") or "default"
+		safe_name = raw_name if accounts.directory_name_is_valid(raw_name) else "default"
+		root = os.path.realpath(override)
+		target_dir = os.path.join(override, safe_name)
+		resolved = os.path.realpath(target_dir)
+		if os.path.commonpath([root, resolved]) != root:
+			return None
+		return Path(target_dir) / TOKEN_CACHE_FILENAME
+	if not getattr(account, "user_data_dir", None):
 		return None
 	return Path(account.user_data_dir) / TOKEN_CACHE_FILENAME
 
