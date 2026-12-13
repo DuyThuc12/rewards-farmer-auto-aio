@@ -201,6 +201,9 @@ echo   LOCAL_LLM_MODEL=%DEFAULT_OLLAMA_MODEL%
 echo   USE_VIRTUAL_DESKTOP=true
 echo   CLEANUP_VIRTUAL_DESKTOP=true
 echo   ENABLE_MOBILE_SEARCH=true
+echo   DAILY_CHECKIN=0
+echo   READ_TO_EARN=0
+echo   READ_TO_EARN_COUNTRY=vn
 echo.
 echo [REVIEW] Do you want to create this .env file now?
 set /p "ANS_ENV=>> Enter Y to continue, N to skip: "
@@ -220,6 +223,11 @@ if /i "!ANS_ENV!"=="n" (
     echo SWITCH_BACK_TO_MAIN_DESKTOP=true
     echo CLEANUP_VIRTUAL_DESKTOP=true
     echo ENABLE_MOBILE_SEARCH=true
+    echo.
+    echo # Mobile Perks ^(Daily Check-In and Read-to-Earn via mobile OAuth API; opt-in^)
+    echo DAILY_CHECKIN=0
+    echo READ_TO_EARN=0
+    echo READ_TO_EARN_COUNTRY=vn
 ) > ".env"
 echo [OK] Created .env configuration file.
 

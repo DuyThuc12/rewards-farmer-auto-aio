@@ -7,6 +7,9 @@ color 0A
 :: Parse wrapper-only flags (--no-pause) and forward the rest to src/main.py
 set "NO_PAUSE=0"
 set "USER_HAS_MOBILE_FLAG=0"
+set "USER_HAS_DAILY_CHECKIN_FLAG=0"
+set "USER_HAS_READ_TO_EARN_FLAG=0"
+set "MOBILE_PERKS_ONLY=0"
 set "EXTRA_ARGS="
 :parse_args
 if "%~1"=="" goto :args_done
@@ -15,6 +18,11 @@ if /i "%~1"=="--no-pause" (
 ) else (
     if /i "%~1"=="--mobile" set "USER_HAS_MOBILE_FLAG=1"
     if /i "%~1"=="--no-mobile" set "USER_HAS_MOBILE_FLAG=1"
+    if /i "%~1"=="--daily-checkin" set "USER_HAS_DAILY_CHECKIN_FLAG=1"
+    if /i "%~1"=="--no-daily-checkin" set "USER_HAS_DAILY_CHECKIN_FLAG=1"
+    if /i "%~1"=="--read-to-earn" set "USER_HAS_READ_TO_EARN_FLAG=1"
+    if /i "%~1"=="--no-read-to-earn" set "USER_HAS_READ_TO_EARN_FLAG=1"
+    if /i "%~1"=="--mobile-perks-only" set "MOBILE_PERKS_ONLY=1"
     set "EXTRA_ARGS=!EXTRA_ARGS! %1"
 )
 shift
@@ -23,7 +31,7 @@ goto :parse_args
 
 echo ======================================================
 echo           MICROSOFT REWARDS FARMER
-echo      Automated Flow: Desktop + Mobile Search
+echo   Automated Flow: Desktop + Mobile Search + Mobile Perks
 echo        (Shared Virtual Desktop Workflow)
 echo ======================================================
 echo.
@@ -56,6 +64,8 @@ set "ENV_LOCAL_LLM_MODEL="
 set "ENV_USE_VIRTUAL_DESKTOP="
 set "ENV_CLEANUP_VIRTUAL_DESKTOP="
 set "ENV_ENABLE_MOBILE_SEARCH="
+set "ENV_DAILY_CHECKIN="
+set "ENV_READ_TO_EARN="
 
 if exist ".env" (
     for /f "usebackq eol=# tokens=1* delims==" %%k in (".env") do (
@@ -68,6 +78,8 @@ if exist ".env" (
         if /i "!KEY!"=="USE_VIRTUAL_DESKTOP" set "ENV_USE_VIRTUAL_DESKTOP=!VAL!"
         if /i "!KEY!"=="CLEANUP_VIRTUAL_DESKTOP" set "ENV_CLEANUP_VIRTUAL_DESKTOP=!VAL!"
         if /i "!KEY!"=="ENABLE_MOBILE_SEARCH" set "ENV_ENABLE_MOBILE_SEARCH=!VAL!"
+        if /i "!KEY!"=="DAILY_CHECKIN" set "ENV_DAILY_CHECKIN=!VAL!"
+        if /i "!KEY!"=="READ_TO_EARN" set "ENV_READ_TO_EARN=!VAL!"
     )
 )
 
@@ -88,7 +100,12 @@ set "EFF_LOCAL_MODEL=!LOCAL_LLM_MODEL!"
 if not defined EFF_LOCAL_MODEL set "EFF_LOCAL_MODEL=!ENV_LOCAL_LLM_MODEL!"
 if not defined EFF_LOCAL_MODEL set "EFF_LOCAL_MODEL=llama3.2"
 
-:: 4. Ensure Ollama is running ONLY when using local LLM queries
+:: 4. Ensure Ollama is running ONLY when using local LLM queries (not needed for --mobile-perks-only)
+if "!MOBILE_PERKS_ONLY!"=="1" (
+    echo [*] Mobile Perks only mode - skipping Ollama check.
+    goto :ollama_done
+)
+
 set "NEEDS_OLLAMA=0"
 if /i "!EFF_QUERY_SOURCE!"=="llm" (
     if /i "!EFF_LLM_PROVIDER!"=="local" set "NEEDS_OLLAMA=1"
@@ -148,9 +165,9 @@ if not defined PYTHON_EXE (
 )
 echo [OK] Python: !PYTHON_EXE!
 
-:: 6. Build CLI arguments (respect ENABLE_MOBILE_SEARCH and user flags)
+:: 6. Build CLI arguments (respect ENABLE_MOBILE_SEARCH, DAILY_CHECKIN, READ_TO_EARN, and user flags)
 set "MOBILE_FLAG="
-if "!USER_HAS_MOBILE_FLAG!"=="0" (
+if "!MOBILE_PERKS_ONLY!"=="0" if "!USER_HAS_MOBILE_FLAG!"=="0" (
     set "EFF_MOBILE=!ENABLE_MOBILE_SEARCH!"
     if not defined EFF_MOBILE set "EFF_MOBILE=!ENV_ENABLE_MOBILE_SEARCH!"
     if /i "!EFF_MOBILE!"=="true" set "MOBILE_FLAG=--mobile"
@@ -158,13 +175,33 @@ if "!USER_HAS_MOBILE_FLAG!"=="0" (
     if /i "!EFF_MOBILE!"=="yes" set "MOBILE_FLAG=--mobile"
 )
 
+set "PERK_FLAGS="
+if "!USER_HAS_DAILY_CHECKIN_FLAG!"=="0" (
+    set "EFF_DAILY_CHECKIN=!DAILY_CHECKIN!"
+    if not defined EFF_DAILY_CHECKIN set "EFF_DAILY_CHECKIN=!ENV_DAILY_CHECKIN!"
+    if /i "!EFF_DAILY_CHECKIN!"=="true" set "PERK_FLAGS=!PERK_FLAGS! --daily-checkin"
+    if /i "!EFF_DAILY_CHECKIN!"=="1" set "PERK_FLAGS=!PERK_FLAGS! --daily-checkin"
+    if /i "!EFF_DAILY_CHECKIN!"=="yes" set "PERK_FLAGS=!PERK_FLAGS! --daily-checkin"
+)
+if "!USER_HAS_READ_TO_EARN_FLAG!"=="0" (
+    set "EFF_READ_TO_EARN=!READ_TO_EARN!"
+    if not defined EFF_READ_TO_EARN set "EFF_READ_TO_EARN=!ENV_READ_TO_EARN!"
+    if /i "!EFF_READ_TO_EARN!"=="true" set "PERK_FLAGS=!PERK_FLAGS! --read-to-earn"
+    if /i "!EFF_READ_TO_EARN!"=="1" set "PERK_FLAGS=!PERK_FLAGS! --read-to-earn"
+    if /i "!EFF_READ_TO_EARN!"=="yes" set "PERK_FLAGS=!PERK_FLAGS! --read-to-earn"
+)
+
 echo.
 echo ======================================================
-echo   RUNNING AUTOMATION: DESKTOP REWARDS + MOBILE SEARCH
+if "!MOBILE_PERKS_ONLY!"=="1" (
+    echo   RUNNING AUTOMATION: MOBILE PERKS ONLY
+) else (
+    echo   RUNNING AUTOMATION: DESKTOP + MOBILE SEARCH + MOBILE PERKS
+)
 echo ======================================================
 echo.
 
-"!PYTHON_EXE!" src/main.py --unattended !MOBILE_FLAG!!EXTRA_ARGS!
+"!PYTHON_EXE!" src/main.py --unattended !MOBILE_FLAG!!PERK_FLAGS!!EXTRA_ARGS!
 set "RUN_EXIT=!errorlevel!"
 
 echo.

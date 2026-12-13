@@ -29,6 +29,7 @@ A Windows desktop app built on the upstream farmer, with setup, run history and 
 	- [Where search queries come from](#where-search-queries-come-from)
 	- [Single Profile Setup](#single-profile-setup)
 - [Mobile Search](#mobile-search)
+- [Mobile Perks (Daily Check-In & Read-to-Earn)](#mobile-perks-daily-check-in--read-to-earn)
 - [If Edge will not start](#if-edge-will-not-start)
 - [Running more than one account](#running-more-than-one-account)
 - [Docker](#docker)
@@ -194,6 +195,26 @@ After completing Desktop tasks, the farmer closes the Desktop Edge process and l
 
 Both desktop and mobile searches verify navigation to a Bing results page and container rendering, with automatic 3-step recovery (`reload` -> `bing home` -> `direct search URL`) if a query fails to confirm.
 
+## Mobile Perks (Daily Check-In & Read-to-Earn)
+
+Mobile **Daily Check-In** (`src/daily_checkin.py`) and **Read-to-Earn** (`src/read_to_earn.py`, up to 30 pts/day across 10 articles) are integrated into `src/main.py` and the all-in-one `run_rewards.bat` runner as **opt-in** features (both default to OFF when unset). They authenticate using the signed-in Edge profile via the Bing/Start mobile OAuth flow (`prod.rewardsplatform.microsoft.com/dapi/me`), caching a per-account `.r2e_oauth_token.json` inside that profile's directory so subsequent runs execute over HTTP without launching an extra browser session unless re-authentication is required.
+
+> [!WARNING]
+> Automated API check-ins and Read-to-Earn requests interact with Microsoft Rewards mobile endpoints (`prod.rewardsplatform.microsoft.com`) outside the standard Bing mobile app. Using automated tools may violate the Microsoft Services Agreement and can result in account warnings, temporary restrictions, or suspension—use at your own risk.
+
+| Setting / Flag | Default | Effect |
+| --- | --- | --- |
+| `DAILY_CHECKIN=1` (or `--daily-checkin`) | `0` / OFF | Enable mobile Daily Check-In (`--no-daily-checkin` overrides `.env` to disable). |
+| `READ_TO_EARN=1` (or `--read-to-earn`) | `0` / OFF | Enable mobile Read-to-Earn articles (`--no-read-to-earn` overrides `.env` to disable). |
+| `READ_TO_EARN_COUNTRY` | `vn` | Country code sent in mobile Rewards activity requests (e.g. `vn`, `us`). |
+| `--mobile-perks-only` | off | Run only Daily Check-In and Read-to-Earn, skipping Desktop tasks, Mobile Search, and Ollama checks. |
+
+Windows all-in-one `run_rewards.bat` examples:
+```bat
+run_rewards.bat --daily-checkin --read-to-earn --no-pause
+run_rewards.bat --mobile-perks-only --no-pause
+```
+
 ## If Edge will not start
 
 When the browser fails to start, the log names the likely cause from the driver's own message, and falls back to printing that message as is. Three optional environment variables help when it does not:
@@ -339,6 +360,9 @@ If you are opening an issue about a crash, running with `REWARDS_FARMER_LOG_LEVE
 | `--unattended` | Exit without waiting for Enter, for scheduled runs. |
 | `--mobile` | Also run mobile searches after desktop tasks. |
 | `--no-mobile` | Disable mobile searches even if `ENABLE_MOBILE_SEARCH` is set. |
+| `--daily-checkin` | Run mobile Daily Check-In (`--no-daily-checkin` disables even if `DAILY_CHECKIN` is set). |
+| `--read-to-earn` | Run mobile Read-to-Earn (`--no-read-to-earn` disables even if `READ_TO_EARN` is set). |
+| `--mobile-perks-only` | Run only mobile Daily Check-In and Read-to-Earn (skips Desktop tasks and Mobile Search). |
 | `--read-state` | Record open work before and after farming. |
 | `--check-only` | Read open work without starting any tasks (still opens Edge). |
 | `--only-if-open` | Run only when at least `--min-points` (default `15`) are open, or a quest step is unlocked. |

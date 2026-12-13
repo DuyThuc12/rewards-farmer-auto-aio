@@ -10,8 +10,11 @@ import dotenv
 import log_utils
 import accounts
 import browser
+import daily_checkin
 import desktop_utils
 import mobile_search
+import read_to_earn
+import requests
 import rewards_tasks
 import rewards_state
 import element_selectors
@@ -32,6 +35,9 @@ class RunPlan:
 	min_points: int = DEFAULT_MIN_POINTS
 	run_if_unreadable: bool = False
 	mobile: bool = False
+	daily_checkin: bool = False
+	read_to_earn: bool = False
+	mobile_perks_only: bool = False
 
 
 _plan = RunPlan()
@@ -91,6 +97,159 @@ def _start_account_driver(account: accounts.Account):
 		desktop_utils.switch_back_after_launch()
 
 
+_AUTH_RETRY_REASONS = ("no_auth_token", "unauthorized", "auth_blocked", "auth_failed")
+
+
+def _record_mobile_perk_result(task_id: str, name: str, result, began: float) -> None:
+	duration_ms = round((time.monotonic() - began) * 1000)
+	if isinstance(result, daily_checkin.DailyCheckInResult):
+		progress = (
+			f"{result.progress_after[0]}/{result.progress_after[1]}"
+			if result.progress_after is not None
+			else ("checked in" if result.checked_in else "not checked in")
+		)
+		if result.checked_in:
+			outcome, detail = "ok", f"+{result.points_earned} pts"
+			logger.info("[OK] %s (%s)", name, detail)
+		elif result.completed and result.skipped:
+			outcome, detail = "skip", "already checked in today"
+			logger.info("[SKIP] %s: %s (%s)", name, detail, progress)
+		elif result.reason == "promotion_absent":
+			outcome, detail = "skip", "promotion not available"
+			logger.info("[SKIP] %s: %s", name, detail)
+		elif result.errors:
+			detail = "; ".join(result.errors)
+			outcome = "fail"
+			logger.error("[FAIL] %s: %s", name, detail)
+		elif result.skipped:
+			outcome, detail = "skip", result.reason or "skipped"
+			logger.warning("[SKIP] %s: %s", name, detail)
+		else:
+			outcome = "ok" if result.completed else "skip"
+			detail = result.reason or progress
+			logger.info("[%s] %s: %s", "OK" if outcome == "ok" else "SKIP", name, detail)
+	else:
+		progress = (
+			f"{result.progress_after[0]}/{result.progress_after[1]}"
+			if result.progress_after is not None
+			else f"{result.articles_read} articles"
+		)
+		if result.articles_read > 0 and not result.errors:
+			outcome, detail = "ok", f"{result.articles_read} articles (+{result.points_earned} pts)"
+			logger.info("[OK] %s: %s", name, detail)
+		elif result.completed and result.skipped:
+			outcome, detail = "skip", "already at daily cap"
+			logger.info("[SKIP] %s: %s (%s)", name, detail, progress)
+		elif result.reason == "promotion_absent":
+			outcome, detail = "skip", "promotion not available"
+			logger.info("[SKIP] %s: %s", name, detail)
+		elif result.errors:
+			detail = "; ".join(result.errors)
+			outcome = "fail"
+			logger.error("[FAIL] %s: %s", name, detail)
+		elif result.skipped:
+			outcome, detail = "skip", result.reason or "skipped"
+			logger.warning("[SKIP] %s: %s", name, detail)
+		else:
+			outcome = "ok" if result.completed else "skip"
+			detail = result.reason or progress
+			logger.info("[%s] %s: %s", "OK" if outcome == "ok" else "SKIP", name, detail)
+
+	run_record.emit(
+		"task_end",
+		task=task_id,
+		name=name,
+		outcome=outcome,
+		detail=detail,
+		progress=progress,
+		duration_ms=duration_ms,
+	)
+
+
+def _run_mobile_perks(account: accounts.Account, driver=None) -> None:
+	"""Run enabled mobile OAuth perks (Daily Check-In, Read to Earn) for an account."""
+	if not (_plan.daily_checkin or _plan.read_to_earn):
+		return
+
+	session = requests.Session()
+	brief_driver = None
+
+	def ensure_driver():
+		nonlocal brief_driver
+		if driver is not None:
+			return driver
+		if brief_driver is None:
+			brief_driver = _start_account_driver(account)
+		return brief_driver
+
+	def execute_perk(runner):
+		if read_to_earn.has_usable_cached_token(account):
+			res = runner(session)
+			if res.reason not in _AUTH_RETRY_REASONS:
+				return res
+		active_driver = ensure_driver()
+		if active_driver is None:
+			return None
+		return runner(active_driver)
+
+	perks = []
+	if _plan.daily_checkin:
+		perks.append((
+			"daily_checkin",
+			"Daily Check-In",
+			lambda target: daily_checkin.run_daily_checkin(target, account, session=session),
+		))
+	if _plan.read_to_earn:
+		perks.append((
+			"read_to_earn",
+			"Read to Earn",
+			lambda target: read_to_earn.run_read_to_earn(target, account, session=session),
+		))
+
+	try:
+		for task_id, name, runner in perks:
+			began = time.monotonic()
+			run_record.emit("task_start", task=task_id, name=name)
+			try:
+				result = execute_perk(runner)
+				if result is None:
+					reason = "could not start Edge session for OAuth"
+					logger.error("[FAIL] %s: %s", name, reason)
+					run_record.emit(
+						"task_end",
+						task=task_id,
+						name=name,
+						outcome="fail",
+						detail=reason,
+						progress=None,
+						duration_ms=round((time.monotonic() - began) * 1000),
+					)
+					continue
+				_record_mobile_perk_result(task_id, name, result, began)
+			except KeyboardInterrupt:
+				raise
+			except Exception as exc:
+				detail = f"{type(exc).__name__}: {log_utils.exception_summary(exc)}"
+				logger.error(
+					"[FAIL] %s: %s",
+					name,
+					detail,
+					exc_info=logger.isEnabledFor(logging.DEBUG),
+				)
+				run_record.emit(
+					"task_end",
+					task=task_id,
+					name=name,
+					outcome="fail",
+					detail=detail,
+					progress=None,
+					duration_ms=round((time.monotonic() - began) * 1000),
+				)
+	finally:
+		if brief_driver is not None:
+			_quit_driver(brief_driver, account.name)
+
+
 def _run_mobile_in_fresh_session(account: accounts.Account) -> None:
 	"""Run mobile searches in a clean Edge session without Desktop CDP state.
 
@@ -113,6 +272,8 @@ def _run_mobile_in_fresh_session(account: accounts.Account) -> None:
 		rewards_tasks.logger.error("[FAIL] %s: %s", name, reason)
 		run_record.emit("task_end", task=task_id, name=name, outcome=outcome, detail=reason,
 			progress=progress, duration_ms=round((time.monotonic() - began) * 1000))
+		if (_plan.daily_checkin or _plan.read_to_earn) and read_to_earn.has_usable_cached_token(account):
+			_run_mobile_perks(account, driver=None)
 		return
 
 	def set_progress(msg: str) -> None:
@@ -133,6 +294,8 @@ def _run_mobile_in_fresh_session(account: accounts.Account) -> None:
 			)
 		run_record.emit("task_end", task=task_id, name=name, outcome=outcome, detail=reason,
 			progress=progress, duration_ms=round((time.monotonic() - began) * 1000))
+		if _plan.daily_checkin or _plan.read_to_earn:
+			_run_mobile_perks(account, driver=mobile_driver)
 		if _plan.read_state:
 			state = rewards_state.read_state(mobile_driver, element_selectors.ElementSelectionUtils(mobile_driver))
 			run_record.emit("state", phase="after", **dataclasses.asdict(state))
@@ -151,6 +314,17 @@ def run_account(account: accounts.Account) -> bool:
 			run_record.emit("browser_failed", account=account.name)
 		run_record.emit("account_end", account=account.name, started=_account_started, ran_tasks=_account_ran,
 			error_code=error_code, duration_ms=round((time.monotonic() - began) * 1000))
+
+	if _plan.mobile_perks_only:
+		_account_started = True
+		_account_ran = True
+		try:
+			_run_mobile_perks(account, driver=None)
+		except KeyboardInterrupt:
+			ended()
+			raise
+		ended()
+		return True
 
 	driver = _start_account_driver(account)
 	if driver is None:
@@ -186,6 +360,8 @@ def run_account(account: accounts.Account) -> bool:
 			run_mobile = _plan.mobile
 		else:
 			rewards.complete_all_tasks(only=only)
+		if not run_mobile and (_plan.daily_checkin or _plan.read_to_earn) and only is None:
+			_run_mobile_perks(account, driver=driver)
 		if _plan.read_state and not run_mobile:
 			driver.execute_cdp_cmd("Network.setExtraHTTPHeaders", {"headers": {}})
 			state = rewards_state.read_state(driver, rewards.elements)
@@ -209,7 +385,11 @@ def run_account(account: accounts.Account) -> bool:
 
 def main(unattended: bool = False, plan: RunPlan | None = None) -> int:
 	global _plan, _account_started, _account_ran
-	_plan = plan or RunPlan(mobile=mobile_search.is_mobile_search_enabled())
+	_plan = plan or RunPlan(
+		mobile=mobile_search.is_mobile_search_enabled(),
+		daily_checkin=daily_checkin.is_daily_checkin_enabled(),
+		read_to_earn=read_to_earn.is_read_to_earn_enabled(),
+	)
 	_plan = dataclasses.replace(_plan, read_state=_plan.read_state or _plan.only_if_open or _plan.check_only)
 	log_utils.setup_logging()
 	desktop_utils.reset_virtual_desktop_state()
@@ -307,14 +487,34 @@ def cli(argv: list[str] | None = None) -> int:
 	parser.add_argument("--check-only", action="store_true", help="record open work without starting any tasks")
 	parser.add_argument("--mobile", action="store_true", help="also run mobile searches in the same Edge session")
 	parser.add_argument("--no-mobile", action="store_true", help="disable mobile searches even if ENABLE_MOBILE_SEARCH is set")
+	parser.add_argument("--daily-checkin", action="store_true", help="run mobile Daily Check-In via OAuth API")
+	parser.add_argument("--no-daily-checkin", action="store_true", help="disable mobile Daily Check-In even if DAILY_CHECKIN is set")
+	parser.add_argument("--read-to-earn", action="store_true", help="run Read-to-Earn articles via OAuth API")
+	parser.add_argument("--no-read-to-earn", action="store_true", help="disable Read-to-Earn even if READ_TO_EARN is set")
+	parser.add_argument("--mobile-perks-only", action="store_true", help="run only Daily Check-In and Read-to-Earn without Desktop or Mobile Search")
 	arguments = parser.parse_args(argv)
 	if os.path.isfile(DOTENV_PATH): dotenv.load_dotenv(DOTENV_PATH)
 	minimum = arguments.min_points
 	if minimum < 0:
 		parser.error("--min-points must not be negative")
-	mobile = arguments.mobile or (not arguments.no_mobile and mobile_search.is_mobile_search_enabled())
-	return main(unattended=arguments.unattended, plan=RunPlan(arguments.read_state or arguments.only_if_open or arguments.check_only,
-		arguments.only_if_open, arguments.check_only, minimum, arguments.run_if_unreadable, mobile))
+	mobile = arguments.mobile or (not arguments.no_mobile and not arguments.mobile_perks_only and mobile_search.is_mobile_search_enabled())
+	daily_checkin_enabled = arguments.daily_checkin or (
+		not arguments.no_daily_checkin and (arguments.mobile_perks_only or daily_checkin.is_daily_checkin_enabled())
+	)
+	read_to_earn_enabled = arguments.read_to_earn or (
+		not arguments.no_read_to_earn and (arguments.mobile_perks_only or read_to_earn.is_read_to_earn_enabled())
+	)
+	return main(unattended=arguments.unattended, plan=RunPlan(
+		arguments.read_state or arguments.only_if_open or arguments.check_only,
+		arguments.only_if_open,
+		arguments.check_only,
+		minimum,
+		arguments.run_if_unreadable,
+		mobile,
+		daily_checkin_enabled,
+		read_to_earn_enabled,
+		arguments.mobile_perks_only,
+	))
 
 
 if __name__ == "__main__":

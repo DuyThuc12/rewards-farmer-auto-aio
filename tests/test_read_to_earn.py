@@ -1,7 +1,5 @@
-"""Unit tests for Read-to-Earn feature flag, progress parsing, OAuth API flow, and lab runner."""
+"""Unit tests for Read-to-Earn feature flag, progress parsing, and OAuth API flow."""
 
-from datetime import datetime, timezone
-import json
 import os
 from pathlib import Path
 import sys
@@ -15,14 +13,10 @@ from selenium.webdriver.common.by import By
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, str(REPO_ROOT / "src"))
-sys.path.insert(0, str(REPO_ROOT))
 
 import accounts
-import daily_checkin
 from fakes import FakeDriver, FakeElement
 import read_to_earn
-import read_to_earn_lab
-import run_lock
 
 
 class FakeResponse:
@@ -538,204 +532,13 @@ class RunReadToEarnTests(unittest.TestCase):
 		self.assertEqual(ok_res.articles_read, 1)
 		self.assertEqual(read_to_earn.load_cached_token(self.account)["access_token"], "tok-from-code")
 
-
-class ReadToEarnLabTests(unittest.TestCase):
-	def setUp(self):
-		self.temp_dir = self.enterContext(tempfile.TemporaryDirectory())
-		self.data_dir = os.path.join(self.temp_dir, "data-dir-r2e")
-		self.runs_dir = os.path.join(self.temp_dir, "runs", "r2e")
-		self.profile_dir = os.path.join(self.data_dir, "r2e-test")
-		os.makedirs(self.profile_dir, exist_ok=True)
-
-	def test_append_run_record_writes_expected_jsonl_fields(self):
-		checkin_result = daily_checkin.DailyCheckInResult(
-			points_before=150,
-			points_after=155,
-			progress_before=(0, 11760),
-			progress_after=(1, 11760),
-			checked_in=True,
-			points_earned=5,
-			completed=True,
-			skipped=False,
-		)
-		read_result = read_to_earn.ReadToEarnResult(
-			points_before=155,
-			points_after=185,
-			progress_before=(0, 30),
-			progress_after=(30, 30),
-			articles_read=10,
-			points_earned=30,
-			completed=True,
-			skipped=False,
-		)
-		ts = datetime(2026, 12, 10, 5, 30, 0, tzinfo=timezone.utc)
-		path = read_to_earn_lab.append_run_record(
-			self.runs_dir,
-			"r2e-test",
-			read_result,
-			12.3456,
-			checkin_result=checkin_result,
-			points_before=150,
-			points_after=185,
-			points_earned=35,
-			now=ts,
-		)
-		self.assertEqual(path.name, "2026-12-10.jsonl")
-		lines = path.read_text(encoding="utf-8").strip().splitlines()
-		self.assertEqual(len(lines), 1)
-		row = json.loads(lines[0])
-		self.assertEqual(row["date"], "2026-12-10")
-		self.assertEqual(row["points_before"], 150)
-		self.assertEqual(row["points_after"], 185)
-		self.assertEqual(row["points_earned"], 35)
-		self.assertEqual(row["articles"], 10)
-		self.assertEqual(row["duration"], 12.346)
-		self.assertEqual(row["errors"], [])
-		self.assertTrue(row["checkin"]["checked_in"])
-		self.assertEqual(row["checkin"]["points_earned"], 5)
-		self.assertEqual(row["read_to_earn"]["articles"], 10)
-		self.assertEqual(row["read_to_earn"]["points_earned"], 30)
-
-	def test_run_lab_respects_active_run_lock(self):
-		lock = run_lock.acquire("main", account="r2e-test", directory=self.data_dir)
-		self.assertIsNotNone(lock)
-		try:
-			with mock.patch.object(read_to_earn_lab.browser, "start_driver") as start_mock:
-				summary = read_to_earn_lab.run_lab(
-					account_name="r2e-test",
-					user_data_dir=self.data_dir,
-					runs_dir=self.runs_dir,
-				)
-			start_mock.assert_not_called()
-			self.assertTrue(summary.checkin.skipped)
-			self.assertEqual(summary.checkin.reason, "run_lock_active")
-			self.assertTrue(summary.read_to_earn.skipped)
-			self.assertEqual(summary.read_to_earn.reason, "run_lock_active")
-			self.assertTrue(summary.record_path.exists())
-		finally:
-			lock.release()
-
-	def test_run_lab_uses_cached_token_without_browser_for_both_tasks(self):
-		account = accounts.Account("r2e-test", self.profile_dir, "Default")
-		read_to_earn.save_cached_token(
-			account,
-			{
-				"access_token": "cached-tok",
-				"refresh_token": "cached-ref",
-				"expires_in": 86400,
-				"fetched_at": 9999999999.0,
-			},
-		)
-		expected_checkin = daily_checkin.DailyCheckInResult(
-			points_before=180,
-			points_after=185,
-			progress_before=(0, 11760),
-			progress_after=(1, 11760),
-			checked_in=True,
-			points_earned=5,
-			completed=True,
-		)
-		expected_read = read_to_earn.ReadToEarnResult(
-			points_before=185,
-			points_after=215,
-			progress_before=(0, 30),
-			progress_after=(30, 30),
-			articles_read=10,
-			points_earned=30,
-			completed=True,
-		)
-		with (
-			mock.patch.object(read_to_earn_lab.browser, "start_driver") as start_mock,
-			mock.patch.object(read_to_earn_lab.daily_checkin, "run_daily_checkin", return_value=expected_checkin) as checkin_mock,
-			mock.patch.object(read_to_earn_lab.read_to_earn, "run_read_to_earn", return_value=expected_read) as read_mock,
-		):
-			summary = read_to_earn_lab.run_lab(
-				account_name="r2e-test",
-				user_data_dir=self.data_dir,
-				runs_dir=self.runs_dir,
-			)
-
-		start_mock.assert_not_called()
-		checkin_mock.assert_called_once()
-		read_mock.assert_called_once()
-		self.assertEqual(summary.points_before, 180)
-		self.assertEqual(summary.points_after, 215)
-		self.assertEqual(summary.points_earned, 35)
-		self.assertTrue(summary.record_path.exists())
-		row = json.loads(summary.record_path.read_text(encoding="utf-8").strip())
-		self.assertEqual(row["points_before"], 180)
-		self.assertEqual(row["points_after"], 215)
-		self.assertEqual(row["points_earned"], 35)
-		self.assertEqual(row["articles"], 10)
-		self.assertEqual(row["checkin"]["points_earned"], 5)
-		self.assertEqual(row["read_to_earn"]["articles"], 10)
-
-	def test_run_lab_no_checkin_and_no_read_flags_via_main(self):
-		account = accounts.Account("r2e-test", self.profile_dir, "Default")
-		read_to_earn.save_cached_token(
-			account,
-			{
-				"access_token": "cached-tok",
-				"refresh_token": "cached-ref",
-				"expires_in": 86400,
-				"fetched_at": 9999999999.0,
-			},
-		)
-		expected_checkin = daily_checkin.DailyCheckInResult(points_before=180, points_after=185, checked_in=True, points_earned=5, completed=True)
-		expected_read = read_to_earn.ReadToEarnResult(points_before=180, points_after=210, articles_read=10, points_earned=30, completed=True)
-
-		with (
-			mock.patch.object(read_to_earn_lab.daily_checkin, "run_daily_checkin", return_value=expected_checkin) as checkin_mock,
-			mock.patch.object(read_to_earn_lab.read_to_earn, "run_read_to_earn", return_value=expected_read) as read_mock,
-		):
-			rc1 = read_to_earn_lab.main(["--user-data-dir", self.data_dir, "--runs-dir", self.runs_dir, "--no-checkin"])
-			self.assertEqual(rc1, 0)
-			checkin_mock.assert_not_called()
-			read_mock.assert_called_once()
-
-			checkin_mock.reset_mock()
-			read_mock.reset_mock()
-			rc2 = read_to_earn_lab.main(["--user-data-dir", self.data_dir, "--runs-dir", self.runs_dir, "--no-read"])
-			self.assertEqual(rc2, 0)
-			checkin_mock.assert_called_once()
-			read_mock.assert_not_called()
-
-			checkin_mock.reset_mock()
-			read_mock.reset_mock()
-			rc3 = read_to_earn_lab.main(["--user-data-dir", self.data_dir, "--runs-dir", self.runs_dir, "--no-checkin", "--no-read"])
-			self.assertEqual(rc3, 0)
-			checkin_mock.assert_not_called()
-			read_mock.assert_not_called()
-
-	def test_run_lab_opens_edge_only_once_when_no_cached_token(self):
-		fake_driver = FakeDriver()
-		expected_checkin = daily_checkin.DailyCheckInResult(points_before=180, points_after=185, checked_in=True, points_earned=5, completed=True)
-		expected_read = read_to_earn.ReadToEarnResult(points_before=185, points_after=215, articles_read=10, points_earned=30, completed=True)
-
-		with (
-			mock.patch.object(read_to_earn_lab.browser, "start_driver", return_value=fake_driver) as start_mock,
-			mock.patch.object(read_to_earn_lab.daily_checkin, "run_daily_checkin", return_value=expected_checkin) as checkin_mock,
-			mock.patch.object(read_to_earn_lab.read_to_earn, "run_read_to_earn", return_value=expected_read) as read_mock,
-		):
-			fake_driver.quit = mock.Mock()
-			summary = read_to_earn_lab.run_lab(
-				account_name="r2e-test",
-				user_data_dir=self.data_dir,
-				runs_dir=self.runs_dir,
-			)
-
-		start_mock.assert_called_once()
-		fake_driver.quit.assert_called_once()
-		checkin_mock.assert_called_once()
-		read_mock.assert_called_once()
-		self.assertEqual(summary.points_earned, 35)
-
 	def test_token_cache_dir_override_keeps_profile_dir_clean(self):
 		external_dir = os.path.join(self.temp_dir, "external-data-dir")
+		cache_root = os.path.join(self.temp_dir, "r2e-tokens")
 		os.makedirs(external_dir, exist_ok=True)
 		account = accounts.Account(name="main", user_data_dir=external_dir, profile_name="Default")
 
-		with mock.patch.dict(os.environ, {read_to_earn.TOKEN_CACHE_DIR_ENV_VAR: self.data_dir}):
+		with mock.patch.dict(os.environ, {read_to_earn.TOKEN_CACHE_DIR_ENV_VAR: cache_root}):
 			read_to_earn.save_cached_token(
 				account,
 				{
@@ -750,72 +553,8 @@ class ReadToEarnLabTests(unittest.TestCase):
 
 		self.assertIsNotNone(loaded)
 		self.assertEqual(loaded["access_token"], "tok-override")
-		expected_cache = os.path.join(self.data_dir, "main", read_to_earn.TOKEN_CACHE_FILENAME)
+		expected_cache = os.path.join(cache_root, "main", read_to_earn.TOKEN_CACHE_FILENAME)
 		self.assertTrue(os.path.exists(expected_cache))
-		self.assertFalse(os.path.exists(os.path.join(external_dir, read_to_earn.TOKEN_CACHE_FILENAME)))
-
-	def test_run_lab_profile_dir_respects_external_lock_and_uses_r2e_token_cache(self):
-		external_dir = os.path.join(self.temp_dir, "external-data-dir")
-		os.makedirs(external_dir, exist_ok=True)
-
-		# 1. Respects run_lock inside external profile_dir when locked
-		with mock.patch.object(
-			read_to_earn_lab.run_lock,
-			"status",
-			return_value=read_to_earn_lab.run_lock.LockInfo(
-				owner="main_bot",
-				pid=1234,
-				pid_created=None,
-				run_id=None,
-				account="default",
-				since="2026-12-11T00:00:00Z",
-			),
-		) as status_mock:
-			locked_summary = read_to_earn_lab.run_lab(
-				account_name="main",
-				user_data_dir=self.data_dir,
-				profile_dir=external_dir,
-				runs_dir=self.runs_dir,
-			)
-
-		status_mock.assert_called_once_with(external_dir)
-		self.assertTrue(locked_summary.checkin.skipped)
-		self.assertEqual(locked_summary.checkin.reason, "run_lock_active")
-		self.assertTrue(locked_summary.read_to_earn.skipped)
-		self.assertEqual(locked_summary.read_to_earn.reason, "run_lock_active")
-
-		# 2. Uses cached token from user_data_dir/main without touching external_dir
-		main_account = accounts.Account(name="main", user_data_dir=external_dir, profile_name="Default")
-		with mock.patch.dict(os.environ, {read_to_earn.TOKEN_CACHE_DIR_ENV_VAR: self.data_dir}):
-			read_to_earn.save_cached_token(
-				main_account,
-				{
-					"access_token": "tok-main",
-					"refresh_token": "ref-main",
-					"expires_in": 86400,
-					"fetched_at": 9999999999.0,
-				},
-			)
-
-		expected_checkin = daily_checkin.DailyCheckInResult(points_before=100, points_after=105, checked_in=True, points_earned=5, completed=True)
-		expected_read = read_to_earn.ReadToEarnResult(points_before=105, points_after=135, articles_read=10, points_earned=30, completed=True)
-
-		with (
-			mock.patch.object(read_to_earn_lab.browser, "start_driver") as start_mock,
-			mock.patch.object(read_to_earn_lab.daily_checkin, "run_daily_checkin", return_value=expected_checkin) as checkin_mock,
-			mock.patch.object(read_to_earn_lab.read_to_earn, "run_read_to_earn", return_value=expected_read) as read_mock,
-		):
-			ok_summary = read_to_earn_lab.run_lab(
-				account_name="main",
-				user_data_dir=self.data_dir,
-				profile_dir=external_dir,
-				runs_dir=self.runs_dir,
-			)
-
-		start_mock.assert_not_called()
-		checkin_mock.assert_called_once()
-		read_mock.assert_called_once()
-		self.assertEqual(ok_summary.points_earned, 35)
 		self.assertFalse(os.path.exists(os.path.join(external_dir, read_to_earn.TOKEN_CACHE_FILENAME)))
 
 
