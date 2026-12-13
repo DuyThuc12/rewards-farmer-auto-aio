@@ -10,4 +10,5 @@ __pycache__/
 .env
 .venv*
 /runs/
+.r2e_oauth_token.json
 !tests/fixtures/*.txt
