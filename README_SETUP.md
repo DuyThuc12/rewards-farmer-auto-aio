@@ -3,7 +3,8 @@
 Comprehensive Microsoft Rewards automation project:
 - **Automated Desktop Tasks**: Quests, Daily Sets, More Activities, Visual Search, and Desktop Searches.
 - **Automated Mobile Tasks**: Mobile browser emulation (iPhone / iOS via CDP) to complete Mobile Search points.
-- **Isolated on a Virtual Desktop**: Both flows run in the background on a Windows Virtual Desktop without stealing mouse focus or interrupting your main desktop.
+- **Automated Mobile Perks (Opt-In)**: Mobile **Daily Check-In** (`DAILY_CHECKIN_V2`, 7-day streak) and **Read-to-Earn** (up to 30 pts/day across 10 articles) integrated into the all-in-one `run_rewards.bat` runner.
+- **Isolated on a Virtual Desktop**: Flows run in the background on a Windows Virtual Desktop without stealing mouse focus or interrupting your main desktop.
 - **Local Ollama AI (`llama3.2`) or Google Trends**: Generates natural search queries to help reduce the risk of Microsoft Rewards search cooldowns or penalties.
 
 ---
@@ -35,17 +36,22 @@ After extracting or cloning this folder on a new PC:
 Every day, you only need to do one thing:
 - **Double-click `Run_Rewards_Bot.bat` on your Desktop** (or `run_rewards.bat` inside this folder).
 
+> **Enabling Mobile Perks (Opt-In):** To include Daily Check-In and Read-to-Earn in every daily run, add `DAILY_CHECKIN=1`, `READ_TO_EARN=1`, and `READ_TO_EARN_COUNTRY=vn` (or your country code) to `.env`, or pass `--daily-checkin --read-to-earn` on the command line.
+
 ### Command-line & Windows Task Scheduler Options:
 `run_rewards.bat` forwards standard CLI flags to `src/main.py` and supports `--no-pause` for unattended scheduling:
 - `run_rewards.bat --no-pause` — exit automatically when done (ideal for Windows Task Scheduler).
-- `run_rewards.bat --no-mobile` — run Desktop tasks only.
+- `run_rewards.bat --daily-checkin --read-to-earn --no-pause` — run all Desktop, Mobile Search, and Mobile Perks tasks.
+- `run_rewards.bat --mobile-perks-only --no-pause` — run only Daily Check-In and Read-to-Earn (skips Desktop tasks, Mobile Search, and Ollama checks).
+- `run_rewards.bat --no-mobile` — run Desktop tasks only (plus Mobile Perks if enabled).
 - `run_rewards.bat --only-if-open --no-pause` — run only when enough points are still open.
 
 ### Automated Workflow:
 1. The bot creates **a single Windows Virtual Desktop**.
 2. Launches Edge on the virtual desktop and switches you back to your main desktop.
 3. Runs all Desktop tasks, then opens a clean Edge session with Mobile emulation (via CDP) on the same virtual desktop to complete Mobile Search points.
-4. Once both Desktop and Mobile tasks finish, it closes Edge, cleans up the virtual desktop, returns to your main desktop, and prints the summary.
+4. If enabled (`DAILY_CHECKIN=1` / `READ_TO_EARN=1`), runs **Daily Check-In** and **Read-to-Earn** right after Mobile Search over HTTP using the cached `.r2e_oauth_token.json` (no extra Edge window needed after initial sign-in).
+5. Once all tasks finish, it closes Edge, cleans up the virtual desktop, returns to your main desktop, and prints the summary.
 
 ---
 
@@ -54,13 +60,15 @@ Every day, you only need to do one thing:
 | File | Purpose |
 |---|---|
 | **`setup.bat`** | Interactive 6-step setup script for a new PC |
-| **`run_rewards.bat`** | Main daily runner (`src/main.py --unattended --mobile`) with Ollama & `.env` support |
+| **`run_rewards.bat`** | All-in-one daily runner (Desktop + Mobile Search + opt-in Mobile Perks) with Ollama & `.env` support |
 | **`src/mobile_search.py`** | Integrated Mobile Search module using CDP emulation |
+| **`src/daily_checkin.py`** | Opt-in mobile Daily Check-In module (`DAILY_CHECKIN_V2`, `type=103`) |
+| **`src/read_to_earn.py`** | Opt-in mobile Read-to-Earn module (up to 30 pts/day) & OAuth token cache helper |
 | **`mobile_rewards_search.py`** | Standalone Mobile Search script (shares `src/mobile_search.py` and `src/desktop_utils.py`) |
 | **`run_mobile_search.bat`** | Batch script to run only the Mobile Search flow if needed |
 | **`requirements.txt`** | Required Python packages (synced with `pyproject.toml`) |
-| **`.env`** | Bot configuration parameters (AI model, query source, Virtual Desktop, mobile search) |
-| **`data-dir/`** | Edge browser profile directory storing your login session (created after first login) |
+| **`.env`** | Bot configuration parameters (AI model, query source, Virtual Desktop, mobile search, mobile perks) |
+| **`data-dir/`** | Edge browser profile directory storing your login session and `.r2e_oauth_token.json` cache |
 
 ---
 
@@ -76,4 +84,4 @@ Every day, you only need to do one thing:
 - If missing, run: `ollama pull llama3.2`.
 
 ### C. Switching to Another Microsoft Account
-- Delete the `data-dir` folder in the project directory, then run `setup.bat` (Step 6) to open Edge and sign in with the new account.
+- Delete the `data-dir` folder (or `.r2e_oauth_token.json` inside the profile if refreshing mobile OAuth tokens only) in the project directory, then run `setup.bat` (Step 6) to open Edge and sign in with the new account.

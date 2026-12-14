@@ -1,12 +1,12 @@
-# DuyThuc12/rewards-farmer-auto
+# DuyThuc12/rewards-farmer-auto-aio
 
 [![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Unit Tests](https://github.com/DuyThuc12/rewards-farmer-auto/actions/workflows/unit-tests.yml/badge.svg)](https://github.com/DuyThuc12/rewards-farmer-auto/actions/workflows/unit-tests.yml)
-[![Windows Tests](https://github.com/DuyThuc12/rewards-farmer-auto/actions/workflows/windows-tests.yml/badge.svg)](https://github.com/DuyThuc12/rewards-farmer-auto/actions/workflows/windows-tests.yml)
-[![Latest Release](https://img.shields.io/github/v/release/DuyThuc12/rewards-farmer-auto)](https://github.com/DuyThuc12/rewards-farmer-auto/releases/latest)
+[![Unit Tests](https://github.com/DuyThuc12/rewards-farmer-auto-aio/actions/workflows/unit-tests.yml/badge.svg)](https://github.com/DuyThuc12/rewards-farmer-auto-aio/actions/workflows/unit-tests.yml)
+[![Windows Tests](https://github.com/DuyThuc12/rewards-farmer-auto-aio/actions/workflows/windows-tests.yml/badge.svg)](https://github.com/DuyThuc12/rewards-farmer-auto-aio/actions/workflows/windows-tests.yml)
+[![Latest Release](https://img.shields.io/github/v/release/DuyThuc12/rewards-farmer-auto-aio)](https://github.com/DuyThuc12/rewards-farmer-auto-aio/releases/latest)
 
-Automated Microsoft Rewards farming for **Desktop + Mobile Search**, with Windows Virtual Desktop isolation, resilient Bing search recovery, and one-click Windows setup scripts.
+Automated Microsoft Rewards farming for **Desktop + Mobile Search + Mobile Perks (Daily Check-In & Read-to-Earn)**, with Windows Virtual Desktop isolation, resilient Bing search recovery, and one-click Windows setup scripts.
 
 Forked from [User0332/rewards-farmer](https://github.com/User0332/rewards-farmer) (based on [https://youtu.be/4qdPcMNaioA](https://youtu.be/4qdPcMNaioA)).
 
@@ -15,7 +15,8 @@ A Windows desktop app built on the upstream farmer, with setup, run history and 
 ## Highlights in This Fork
 
 - **Integrated Mobile Search (`src/mobile_search.py`)**: Completes mobile Bing searches via CDP mobile emulation (iPhone / iOS user agent, viewport, touch) in a clean Edge session so mobile points credit reliably.
-- **One-Click Windows Setup & Runner**: Interactive `setup.bat` (Python, Ollama + `llama3.2`, `venv`, `.env`, Desktop shortcut, first-time Edge sign-in) and `run_rewards.bat` (supports `--no-pause` for Task Scheduler) plus standalone `run_mobile_search.bat`.
+- **Mobile Perks (`src/daily_checkin.py`, `src/read_to_earn.py`)**: Opt-in **Daily Check-In** (`DAILY_CHECKIN_V2`, `type=103`, 7-day streak) and **Read-to-Earn** (up to 30 pts/day across 10 articles) via mobile OAuth + per-account `.r2e_oauth_token.json` caching, fully integrated into `run_rewards.bat` AIO and `--mobile-perks-only`.
+- **One-Click Windows Setup & Runner**: Interactive `setup.bat` (Python, Ollama + `llama3.2`, `venv`, `.env`, Desktop shortcut, first-time Edge sign-in) and all-in-one `run_rewards.bat` (supports `--no-pause` for Task Scheduler and `--mobile-perks-only`) plus standalone `run_mobile_search.bat`.
 - **Resilient Bing Search Recovery**: Verifies navigation and results container rendering on both desktop and mobile with automatic 3-step recovery (`reload` → `bing home` → `direct search URL`).
 - **Updated Selectors & Visual Search Diagnostics**: Refreshed Rewards/Bing selectors, improved runtime `.env` handling, and automatic Wikipedia image fetching with better diagnostics for the Visual Search task.
 
@@ -43,11 +44,11 @@ For the fastest setup on a new Windows PC, use the included interactive batch sc
 
 1. Clone or download this repository:
    ```sh
-   git clone https://github.com/DuyThuc12/rewards-farmer-auto.git
-   cd rewards-farmer-auto
+   git clone https://github.com/DuyThuc12/rewards-farmer-auto-aio.git
+   cd rewards-farmer-auto-aio
    ```
 2. Double-click **`setup.bat`** to automatically check Python 3.12+, optionally install Ollama + `llama3.2`, create `venv`, install dependencies, generate `.env`, create a Desktop shortcut, and open Edge for first-time sign-in.
-3. Run **`run_rewards.bat`** (or `Run_Rewards_Bot.bat` on your Desktop) each day to complete both Desktop and Mobile Rewards on an isolated Virtual Desktop.
+3. Run **`run_rewards.bat`** (or `Run_Rewards_Bot.bat` on your Desktop) each day to complete Desktop tasks, Mobile Search, and optional Mobile Perks (Daily Check-In & Read-to-Earn when enabled in `.env` or via flags) on an isolated Virtual Desktop.
 
 > [!TIP]
 > **Ollama on Windows:** Disable Ollama auto-startup (**Task Manager → Startup apps → Ollama → Disable**) so the bot can start and call Ollama cleanly without tray-app conflicts.
@@ -65,8 +66,8 @@ run_rewards.bat --no-pause
 Clone the repository:
 
 ```sh
-git clone https://github.com/DuyThuc12/rewards-farmer-auto.git
-cd rewards-farmer-auto
+git clone https://github.com/DuyThuc12/rewards-farmer-auto-aio.git
+cd rewards-farmer-auto-aio
 ```
 
 ### Installing Dependencies
@@ -152,6 +153,11 @@ LOCAL_LLM_MODEL=llama3.2
 ENABLE_MOBILE_SEARCH=true
 USE_VIRTUAL_DESKTOP=true
 CLEANUP_VIRTUAL_DESKTOP=true
+
+# Optional: enable Mobile Perks (Daily Check-In & Read-to-Earn; opt-in)
+# DAILY_CHECKIN=1
+# READ_TO_EARN=1
+# READ_TO_EARN_COUNTRY=vn
 ```
 
 For OpenRouter, the code uses the OpenAI-compatible chat completions API at `https://openrouter.ai/api/v1/chat/completions`. For local models, the endpoint must also be OpenAI-compatible. More configuration options can be found in [`.env.example`](.env.example).
@@ -197,7 +203,10 @@ Both desktop and mobile searches verify navigation to a Bing results page and co
 
 ## Mobile Perks (Daily Check-In & Read-to-Earn)
 
-Mobile **Daily Check-In** (`src/daily_checkin.py`) and **Read-to-Earn** (`src/read_to_earn.py`, up to 30 pts/day across 10 articles) are integrated into `src/main.py` and the all-in-one `run_rewards.bat` runner as **opt-in** features (both default to OFF when unset). They authenticate using the signed-in Edge profile via the Bing/Start mobile OAuth flow (`prod.rewardsplatform.microsoft.com/dapi/me`), caching a per-account `.r2e_oauth_token.json` inside that profile's directory so subsequent runs execute over HTTP without launching an extra browser session unless re-authentication is required.
+Mobile **Daily Check-In** (`src/daily_checkin.py`) and **Read-to-Earn** (`src/read_to_earn.py`, up to 30 pts/day across 10 articles) are integrated into `src/main.py` and the all-in-one `run_rewards.bat` runner as **opt-in** features (both default to OFF when unset).
+
+- **Execution order:** When enabled alongside Mobile Search, Mobile Perks run right after `mobile_search` inside the clean Mobile Edge session (before any `--read-state` after-run read). When `--no-mobile` is used, they run at the end of the Desktop phase. With `--mobile-perks-only`, Desktop tasks, Mobile Search, and Ollama checks are skipped completely.
+- **Bing Android V2 check-in & token caching:** Authenticates through the signed-in Edge profile via the Bing/Start mobile OAuth flow (`prod.rewardsplatform.microsoft.com/dapi/me`) and caches `.r2e_oauth_token.json` per account inside its profile directory (`user_data_dir`)—supporting multi-account setups (`REWARDS_ACCOUNTS`) cleanly. Subsequent runs execute over HTTP with refresh-token rotation without launching an extra Edge window unless re-authorization is needed. Daily Check-In uses the Bing Android `DAILY_CHECK_IN_V2` (`type=103`) payload with `SAAndroid` + `startapp`/`rwgobig` headers so streak progress stays in sync with both Bing Mobile and the `Bing App Streak` card on `rewards.bing.com/earn`.
 
 > [!WARNING]
 > Automated API check-ins and Read-to-Earn requests interact with Microsoft Rewards mobile endpoints (`prod.rewardsplatform.microsoft.com`) outside the standard Bing mobile app. Using automated tools may violate the Microsoft Services Agreement and can result in account warnings, temporary restrictions, or suspension—use at your own risk.
