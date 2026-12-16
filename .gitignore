@@ -4,6 +4,7 @@
 *.log
 visual_search.json
 !nouns.txt
+!requirements.txt
 Todo.md
 data-dir/
 __pycache__/
